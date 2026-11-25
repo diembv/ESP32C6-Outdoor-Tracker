@@ -18,6 +18,7 @@
 #include "hal/hal_power.h"
 #include "hal/hal_sensors.h"
 #include "hal/hal_display.h"
+#include "hal/hal_touch.h"
 #include "ui/ui_dashboard.h"
 #include "ui/ui_viewmodel.h"
 #include "core/baro_fusion.h"
@@ -149,11 +150,19 @@ void setup() {
 
     Serial.printf("[SYS] Board: %s\n", BOARD_NAME);
 
-    // Vô hiệu hóa thẻ SD ngay từ đầu bằng cách kéo chân CS lên HIGH
-    // Đảm bảo thẻ SD không làm nhiễu bus SPI (đặc biệt là tín hiệu MISO) khi AMOLED khởi tạo
+    // Vô hiệu hóa thẻ SD & giữ ổn định chân điều khiển AMOLED ngay từ đầu
+    // Đảm bảo thẻ SD không làm nhiễu bus SPI và LCD_CS/LCD_RST không bị thả nổi khi cold boot
 #if defined(BOARD_SD_MODE_SDSPI) && BOARD_SD_MODE_SDSPI
     pinMode(BOARD_SD_CS_PIN, OUTPUT);
     digitalWrite(BOARD_SD_CS_PIN, HIGH);
+#endif
+#if defined(BOARD_LCD_CS_PIN) && (BOARD_LCD_CS_PIN >= 0)
+    pinMode(BOARD_LCD_CS_PIN, OUTPUT);
+    digitalWrite(BOARD_LCD_CS_PIN, HIGH);
+#endif
+#if defined(BOARD_LCD_RST_PIN) && (BOARD_LCD_RST_PIN >= 0)
+    pinMode(BOARD_LCD_RST_PIN, OUTPUT);
+    digitalWrite(BOARD_LCD_RST_PIN, HIGH);
 #endif
 
     baro_fusion_init();
@@ -189,12 +198,13 @@ void setup() {
             route_nav_remove_demo();
         }
         hal_display_set_brightness(180);
+        ui_dashboard_update(&g_snap);
         hal_display_unlock();
     }
     Serial.flush();
 
     tLastSensor = millis();
-    tLastUiUpd  = millis();
+    tLastUiUpd  = millis() - UI_UPDATE_MS;
     tLastPrint  = millis();
 }
 
@@ -273,8 +283,11 @@ void loop() {
         }
     }
     if (hal_power_consume_ble_toggle_req()) {
+        if (!ble_service_is_active() && wifi_sync_is_active()) {
+            wifi_sync_stop();
+        }
         ble_service_toggle();
-        if (hal_display_lock(-1)) {
+        if (hal_display_lock(200)) {
             ui_dashboard_update(&g_snap);
             hal_display_unlock();
         }
@@ -397,9 +410,9 @@ void loop() {
         static uint32_t last_touch_wake_check = 0;
         if (now - last_touch_wake_check >= 30) {
             last_touch_wake_check = now;
-            if (hal_display_lock(-1)) {
-                lv_indev_t *indev = lv_indev_get_next(NULL);
-                bool touch_down = (indev && indev->proc.state == LV_INDEV_STATE_PRESSED);
+            if (hal_display_lock(50)) {
+                uint16_t tx = 0, ty = 0;
+                bool touch_down = hal_touch_read(&tx, &ty);
                 hal_display_unlock();
 
                 if (touch_down && !wasTouchDown) {
@@ -442,7 +455,7 @@ void loop() {
         static uint32_t lastSlowRead = 0;
         bool doSlowRead = (now - lastSlowRead >= 1000) || (lastSlowRead == 0);
 
-        if (hal_display_lock(-1)) {
+        if (hal_display_lock(200)) {
             hal_sensors_read_fast(&g_snap);
             if (doSlowRead) {
                 lastSlowRead = now;
@@ -458,7 +471,7 @@ void loop() {
     // ── 6. Update LVGL UI mỗi 500ms (chỉ khi màn hình đang bật) ──────────────
     if (isScreenOn && (now - tLastUiUpd >= UI_UPDATE_MS)) {
         tLastUiUpd = now;
-        if (hal_display_lock(-1)) {
+        if (hal_display_lock(200)) {
             ui_dashboard_update(&g_snap);
             hal_display_unlock();
         }
@@ -468,7 +481,7 @@ void loop() {
     if (now - tLastPrint >= SERIAL_PRINT_MS) {
         tLastPrint = now;
         if (printCount++ % I2C_RETRY_EVERY == 0) {
-            if (hal_display_lock(-1)) {
+            if (hal_display_lock(200)) {
                 hal_sensors_retry_i2c();
                 hal_display_unlock();
             }
@@ -483,7 +496,7 @@ void loop() {
         tLastSdLog = now;
         if (track_logger_is_ok()) {
 #if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-            if (hal_display_lock(-1)) {
+            if (hal_display_lock(300)) {
                 track_logger_log(&g_snap, now);
                 hal_display_unlock();
             }

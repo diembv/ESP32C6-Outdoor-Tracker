@@ -50,6 +50,7 @@
 static SemaphoreHandle_t         s_lvgl_mux     = NULL;
 static esp_lcd_panel_io_handle_t s_panel_io     = NULL;
 static esp_lcd_panel_handle_t    s_panel_handle = NULL;
+static volatile bool             s_screen_active = true;
 
 // ── Panel Init Sequences ──────────────────────────────────────────────────────
 static const sh8601_lcd_init_cmd_t s_sh8601_init_cmds[] = {
@@ -128,6 +129,10 @@ static void lvgl_rounder_cb(struct _lv_disp_drv_t *disp_drv, lv_area_t *area) {
 
 static void lvgl_touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     (void)drv;
+    if (!s_screen_active) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
     uint16_t tp_x = 0, tp_y = 0;
     if (hal_touch_read(&tp_x, &tp_y)) {
         data->point.x = tp_x;
@@ -207,6 +212,17 @@ void hal_display_init(void) {
         .bits_per_pixel = LCD_BIT_PER_PIXEL,
         .vendor_config  = &vendor_config,
     };
+
+    // Ensure deterministic HIGH -> LOW -> HIGH reset edge on cold USB/battery boot
+    if (BOARD_LCD_RST_PIN >= 0) {
+        pinMode(BOARD_LCD_RST_PIN, OUTPUT);
+        digitalWrite(BOARD_LCD_RST_PIN, HIGH);
+        delay(20);
+        digitalWrite(BOARD_LCD_RST_PIN, LOW);
+        delay(20);
+        digitalWrite(BOARD_LCD_RST_PIN, HIGH);
+        delay(150);
+    }
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_lcd_new_panel_sh8601(s_panel_io, &panel_config, &s_panel_handle));
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_lcd_panel_reset(s_panel_handle));
@@ -300,6 +316,7 @@ void hal_display_set_brightness(uint8_t level) {
 }
 
 void hal_display_sleep(bool sleep) {
+    s_screen_active = !sleep;
     if (!s_panel_io) return;
     if (sleep) {
         hal_display_set_brightness(0);
@@ -313,5 +330,8 @@ void hal_display_sleep(bool sleep) {
         panel_send_cmd(0x29); // DISPON
         vTaskDelay(pdMS_TO_TICKS(10));
         hal_display_set_brightness(s_last_brightness > 0 ? s_last_brightness : 180);
+        if (lv_scr_act()) {
+            lv_obj_invalidate(lv_scr_act());
+        }
     }
 }
