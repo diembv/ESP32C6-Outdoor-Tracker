@@ -70,8 +70,26 @@ static void build_tile0_nav(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_coo
     lv_obj_clear_flag(w->t0_lbl_route_name, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(w->t0_lbl_route_name);
 
+    w->t0_btn_sos = lv_btn_create(hdr);
+    lv_obj_set_size(w->t0_btn_sos, (SCREEN_W >= 360) ? 52 : 44, 30);
+    lv_obj_set_style_bg_color(w->t0_btn_sos, lv_color_hex(0x2D1B1B), 0);
+    lv_obj_set_style_bg_color(w->t0_btn_sos, CLR_RED, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(w->t0_btn_sos, CLR_RED, 0);
+    lv_obj_set_style_border_width(w->t0_btn_sos, 1, 0);
+    lv_obj_set_style_radius(w->t0_btn_sos, 6, 0);
+    lv_obj_set_ext_click_area(w->t0_btn_sos, 4);
+    lv_obj_clear_flag(w->t0_btn_sos, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(w->t0_btn_sos, ui_vm_btn_sos_cb, LV_EVENT_ALL, w);
+
+    w->t0_lbl_sos = lv_label_create(w->t0_btn_sos);
+    lv_label_set_text(w->t0_lbl_sos, "SOS");
+    lv_obj_set_style_text_font(w->t0_lbl_sos, f->xs, 0);
+    lv_obj_set_style_text_color(w->t0_lbl_sos, CLR_WHITE, 0);
+    lv_obj_clear_flag(w->t0_lbl_sos, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(w->t0_lbl_sos);
+
     w->t0_btn_zoom = lv_btn_create(hdr);
-    lv_obj_set_size(w->t0_btn_zoom, (SCREEN_W >= 360) ? 88 : 74, 30);
+    lv_obj_set_size(w->t0_btn_zoom, (SCREEN_W >= 360) ? 76 : 62, 30);
     lv_obj_set_style_bg_color(w->t0_btn_zoom, lv_color_hex(0x1F2937), 0);
     lv_obj_set_style_bg_color(w->t0_btn_zoom, lv_color_hex(0x374151), LV_STATE_PRESSED);
     lv_obj_set_style_border_color(w->t0_btn_zoom, CLR_BORDER, 0);

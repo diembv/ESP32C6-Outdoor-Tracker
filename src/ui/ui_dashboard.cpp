@@ -59,9 +59,18 @@ void ui_dashboard_update(const SensorSnapshot *snap)
     // ═══ Tile 0: Navigation ═══════════════════════════════════════════════════
     else if (act_tile == s_widgets.tile[0]) {
         if (s_widgets.t0_map_area) {
+            lv_obj_set_style_border_color(s_widgets.t0_map_area, vm.map_border_color, 0);
+            lv_obj_set_style_border_width(s_widgets.t0_map_area, vm.map_border_width, 0);
             lv_obj_invalidate(s_widgets.t0_map_area);
         }
         if (s_widgets.t0_lbl_route_name) lv_label_set_text(s_widgets.t0_lbl_route_name, vm.route_name);
+        if (s_widgets.t0_btn_sos) {
+            lv_color_t sos_bg = vm.sos_active
+                                    ? (vm.blink_on ? CLR_RED : lv_color_hex(0x991B1B))
+                                    : lv_color_hex(0x2D1B1B);
+            lv_obj_set_style_bg_color(s_widgets.t0_btn_sos, sos_bg, 0);
+            lv_obj_set_style_border_color(s_widgets.t0_btn_sos, vm.sos_active ? CLR_WHITE : CLR_RED, 0);
+        }
         if (s_widgets.t0_lbl_dist_rem)   lv_label_set_text(s_widgets.t0_lbl_dist_rem, vm.dist_rem);
         if (s_widgets.t0_lbl_xte) {
             lv_label_set_text(s_widgets.t0_lbl_xte, vm.xte);
@@ -70,6 +79,10 @@ void ui_dashboard_update(const SensorSnapshot *snap)
         if (s_widgets.t0_lbl_zoom)      lv_label_set_text(s_widgets.t0_lbl_zoom, vm.zoom);
         if (s_widgets.t0_lbl_course)    lv_label_set_text(s_widgets.t0_lbl_course, vm.course);
         if (s_widgets.t0_lbl_speed_alt) lv_label_set_text(s_widgets.t0_lbl_speed_alt, vm.speed_alt);
+        if (s_widgets.t0_lbl_map_note) {
+            lv_label_set_text(s_widgets.t0_lbl_map_note, vm.map_note);
+            lv_obj_set_style_text_color(s_widgets.t0_lbl_map_note, vm.map_note_color, 0);
+        }
     }
     // ═══ Tile 2: System ═══════════════════════════════════════════════════════
     else if (act_tile == s_widgets.tile[2]) {
@@ -120,5 +133,12 @@ void ui_dashboard_update(const SensorSnapshot *snap)
             lv_label_set_text(s_widgets.t2_lbl_btn_ble,
                               vm.ble_active ? LV_SYMBOL_BLUETOOTH " ON" : LV_SYMBOL_BLUETOOTH " BLE");
         }
+    }
+}
+
+void ui_dashboard_show_nav_tile(void)
+{
+    if (s_widgets.tileview && s_widgets.tile[0]) {
+        lv_obj_set_tile(s_widgets.tileview, s_widgets.tile[0], LV_ANIM_OFF);
     }
 }

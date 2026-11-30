@@ -59,12 +59,44 @@ static void build_round_tile0_nav(lv_obj_t *tile, UiWidgets *w)
     // Top Safe-Area Header (~64% width)
     lv_obj_t *hdr = make_centered_row(tile, 64, 8);
     lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    w->t0_lbl_route_name = ui_theme_make_val_label(hdr, "ROUTE", CLR_ACCENT, f->md);
-    lv_obj_set_flex_grow(w->t0_lbl_route_name, 1);
+    lv_obj_t *btn_route = lv_btn_create(hdr);
+    lv_obj_set_height(btn_route, 28);
+    lv_obj_set_flex_grow(btn_route, 1);
+    lv_obj_set_style_bg_color(btn_route, lv_color_hex(0x161B22), 0);
+    lv_obj_set_style_bg_color(btn_route, lv_color_hex(0x1F2937), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn_route, CLR_ACCENT, 0);
+    lv_obj_set_style_border_width(btn_route, 1, 0);
+    lv_obj_set_style_radius(btn_route, 14, 0);
+    lv_obj_set_style_pad_hor(btn_route, 8, 0);
+    lv_obj_set_ext_click_area(btn_route, 6);
+    lv_obj_clear_flag(btn_route, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(btn_route, ui_vm_btn_route_cb, LV_EVENT_CLICKED, w);
+
+    w->t0_lbl_route_name = ui_theme_make_val_label(btn_route, LV_SYMBOL_LIST " ROUTE", CLR_ACCENT, f->sm);
+    lv_obj_set_width(w->t0_lbl_route_name, lv_pct(100));
     lv_label_set_long_mode(w->t0_lbl_route_name, LV_LABEL_LONG_DOT);
+    lv_obj_clear_flag(w->t0_lbl_route_name, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(w->t0_lbl_route_name);
+
+    w->t0_btn_sos = lv_btn_create(hdr);
+    lv_obj_set_size(w->t0_btn_sos, 48, 28);
+    lv_obj_set_style_bg_color(w->t0_btn_sos, lv_color_hex(0x2D1B1B), 0);
+    lv_obj_set_style_bg_color(w->t0_btn_sos, CLR_RED, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(w->t0_btn_sos, CLR_RED, 0);
+    lv_obj_set_style_border_width(w->t0_btn_sos, 1, 0);
+    lv_obj_set_style_radius(w->t0_btn_sos, 14, 0);
+    lv_obj_clear_flag(w->t0_btn_sos, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(w->t0_btn_sos, ui_vm_btn_sos_cb, LV_EVENT_ALL, w);
+
+    w->t0_lbl_sos = lv_label_create(w->t0_btn_sos);
+    lv_label_set_text(w->t0_lbl_sos, "SOS");
+    lv_obj_set_style_text_font(w->t0_lbl_sos, f->xs, 0);
+    lv_obj_set_style_text_color(w->t0_lbl_sos, CLR_WHITE, 0);
+    lv_obj_clear_flag(w->t0_lbl_sos, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(w->t0_lbl_sos);
 
     w->t0_btn_zoom = lv_btn_create(hdr);
-    lv_obj_set_size(w->t0_btn_zoom, 76, 28);
+    lv_obj_set_size(w->t0_btn_zoom, 68, 28);
     lv_obj_set_style_bg_color(w->t0_btn_zoom, lv_color_hex(0x1F2937), 0);
     lv_obj_set_style_border_color(w->t0_btn_zoom, CLR_BORDER, 0);
     lv_obj_set_style_border_width(w->t0_btn_zoom, 1, 0);

@@ -7,6 +7,8 @@
 #include "ui/ui_theme.h"
 #include "core/baro_fusion.h"
 #include "core/track_logger.h"
+#include "core/team_beacon.h"
+#include "core/team_config.h"
 #include "connectivity/wifi_sync.h"
 #include "connectivity/ble_service.h"
 #include "hal/hal_power.h"
@@ -159,6 +161,57 @@ void ui_vm_format(const SensorSnapshot *snap, UiViewModel *vm)
     int alt_val = snap->baro.valid ? (int)snap->baro.altitude_m : (int)snap->gps.altitude_m;
     snprintf(vm->speed_alt, sizeof(vm->speed_alt), "%.1f km/h | %dm",
              snap->gps.speed_kmh, alt_val);
+
+    // Team Beacon status & safety alerts for Tile 0
+    vm->sos_active       = snap->sys.sos_active;
+    vm->map_border_width = 0;
+    vm->map_border_color = CLR_BG;
+    vm->map_note_color   = CLR_DIMTEXT;
+    snprintf(vm->map_note, sizeof(vm->map_note), "Tap map/btn to zoom (100m-2.5km)");
+
+    const TeamBeaconStatus *tb = team_beacon_get_status();
+    uint8_t max_peers = 0;
+    const TeamPeerNode *peers = team_beacon_get_peers(&max_peers);
+
+    if (tb && tb->sos_peer_idx >= 0 && tb->sos_peer_idx < (int8_t)max_peers) {
+        const TeamPeerNode *sp = &peers[tb->sos_peer_idx];
+        vm->map_border_width = 3;
+        vm->map_border_color = vm->blink_on ? CLR_RED : lv_color_hex(0x7F1D1D);
+        vm->map_note_color   = CLR_RED;
+        snprintf(vm->map_note, sizeof(vm->map_note), "SOS %s: %dm %+dm %03ddeg",
+                 sp->callsign, (int)sp->dist_m, (int)sp->delta_alt_m, (int)sp->bearing_deg);
+    } else if (snap->sys.sos_active) {
+        vm->map_border_width = 3;
+        vm->map_border_color = vm->blink_on ? CLR_RED : lv_color_hex(0x7F1D1D);
+        vm->map_note_color   = CLR_RED;
+        snprintf(vm->map_note, sizeof(vm->map_note), "SOS BROADCASTING! Hold SOS 3s to stop");
+    } else if (tb && tb->separation_alert) {
+        vm->map_border_width = 2;
+        vm->map_border_color = vm->blink_on ? CLR_YELLOW : lv_color_hex(0x78350F);
+        vm->map_note_color   = CLR_YELLOW;
+        if (tb->farthest_idx >= 0 && tb->farthest_idx < (int8_t)max_peers) {
+            const TeamPeerNode *fp = &peers[tb->farthest_idx];
+            snprintf(vm->map_note, sizeof(vm->map_note), "SPLIT: %s %dm (%+dm)",
+                     fp->callsign, (int)fp->dist_m, (int)fp->delta_alt_m);
+        } else {
+            snprintf(vm->map_note, sizeof(vm->map_note), "TEAM ALERT: Peer signal lost!");
+        }
+    } else if (tb && tb->stationary_alert) {
+        vm->map_border_width = 2;
+        vm->map_border_color = CLR_ORANGE;
+        vm->map_note_color   = CLR_ORANGE;
+        snprintf(vm->map_note, sizeof(vm->map_note), "CHECK TEAM: Peer stationary >10m");
+    } else if (tb && tb->active) {
+        if (tb->online_count > 0) {
+            vm->map_note_color = CLR_ACCENT;
+            snprintf(vm->map_note, sizeof(vm->map_note), "TEAM: %u online | Max %dm",
+                     (unsigned)tb->online_count, (int)tb->max_dist_m);
+        } else {
+            const TeamConfig *tcfg = team_config_get();
+            snprintf(vm->map_note, sizeof(vm->map_note), "TEAM #%u listening (0 peers)",
+                     tcfg ? (unsigned)tcfg->team_id : 0U);
+        }
+    }
 
     // ── Tile 2: System ────────────────────────────────────────────────────────
     uint32_t chars_k = snap->gps.chars_proc / 1000;
@@ -366,6 +419,145 @@ void ui_vm_map_draw_cb(lv_event_t *e)
         lv_draw_label(draw_ctx, &no_route_dsc, &msg_area, "NO ROUTE (Put .bin in /sdcard/routes/)", NULL);
     }
 
+    // 2.5. Team Beacon Peers Overlay (0 KB extra canvas RAM)
+    {
+        uint8_t max_peers = 0;
+        const TeamPeerNode *peers = team_beacon_get_peers(&max_peers);
+        const TeamBeaconStatus *tb = team_beacon_get_status();
+        bool has_peers = (tb && tb->total_known > 0);
+        if (has_peers && g_snap.gps.fix_valid) {
+            static const uint32_t PEER_PALETTE[8] = {
+                0x22D3EE, // Cyan
+                0x4ADE80, // Lime
+                0xF472B6, // Pink
+                0xFACC15, // Yellow
+                0xA78BFA, // Violet
+                0xFB923C, // Orange
+                0x2DD4BF, // Teal
+                0x60A5FA  // Sky
+            };
+            float radius = nav ? nav->zoom_radius_m : 250.0f;
+            uint32_t now_ms = millis();
+            bool blink = ((now_ms / 400) % 2 == 0);
+
+            for (uint8_t i = 0; i < max_peers; i++) {
+                const TeamPeerNode *p = &peers[i];
+                if (!p->valid || !(p->flags & TEAM_FLAG_GPS_VALID)) continue;
+
+                bool is_sos = (!p->lost && (p->flags & TEAM_FLAG_SOS));
+                lv_color_t pcol = is_sos
+                                      ? (blink ? CLR_RED : CLR_WHITE)
+                                      : (p->stale ? CLR_GRAY : lv_color_hex(PEER_PALETTE[i & 7U]));
+
+                int16_t sx = 0, sy = 0;
+                route_nav_project_to_screen((float)p->lat, (float)p->lon,
+                                            g_snap.gps.latitude, g_snap.gps.longitude,
+                                            cx, cy, radius, r_px, &sx, &sy);
+
+                float dx = (float)(sx - cx);
+                float dy = (float)(sy - cy);
+                float dist_px = sqrtf(dx * dx + dy * dy);
+
+                char tag[24];
+                if (dist_px <= (float)r_outer) {
+                    // Inside radar circle: draw peer dot + callsign & delta-h (or stale age)
+                    if (is_sos) {
+                        lv_draw_line_dsc_t sos_line;
+                        lv_draw_line_dsc_init(&sos_line);
+                        sos_line.color = CLR_RED;
+                        sos_line.width = 2;
+                        lv_point_t p0 = { (lv_coord_t)cx, (lv_coord_t)cy };
+                        lv_point_t p1 = { (lv_coord_t)sx, (lv_coord_t)sy };
+                        lv_draw_line(draw_ctx, &sos_line, &p0, &p1);
+                    }
+
+                    lv_draw_rect_dsc_t pdot;
+                    lv_draw_rect_dsc_init(&pdot);
+                    pdot.bg_color = pcol;
+                    pdot.radius   = LV_RADIUS_CIRCLE;
+                    if (is_sos) {
+                        pdot.border_color = CLR_WHITE;
+                        pdot.border_width = 2;
+                    }
+                    int16_t r_dot = is_sos ? 6 : 4;
+                    lv_area_t parea = { (lv_coord_t)(sx - r_dot), (lv_coord_t)(sy - r_dot),
+                                        (lv_coord_t)(sx + r_dot), (lv_coord_t)(sy + r_dot) };
+                    lv_draw_rect(draw_ctx, &pdot, &parea);
+
+                    if (is_sos) {
+                        snprintf(tag, sizeof(tag), "SOS %s", p->callsign);
+                    } else if (p->stale) {
+                        uint32_t age_min = (now_ms - p->last_seen_ms) / 60000UL;
+                        if (age_min < 1) age_min = 1;
+                        snprintf(tag, sizeof(tag), "%s (%lum)", p->callsign, (unsigned long)age_min);
+                    } else {
+                        snprintf(tag, sizeof(tag), "%s %+dm", p->callsign, (int)p->delta_alt_m);
+                    }
+
+                    lv_draw_label_dsc_t plbl;
+                    lv_draw_label_dsc_init(&plbl);
+                    plbl.color = pcol;
+                    plbl.font  = f->xs;
+                    lv_area_t larea = { (lv_coord_t)(sx + r_dot + 3), (lv_coord_t)(sy - 7),
+                                        (lv_coord_t)(sx + r_dot + 96), (lv_coord_t)(sy + 9) };
+                    lv_draw_label(draw_ctx, &plbl, &larea, tag, NULL);
+                } else {
+                    // Off-screen Edge Pointer pinned on radar perimeter
+                    float ux = (dist_px > 0.001f) ? (dx / dist_px) : 0.0f;
+                    float uy = (dist_px > 0.001f) ? (dy / dist_px) : -1.0f;
+                    int16_t ex = (int16_t)(cx + ux * (float)r_outer);
+                    int16_t ey = (int16_t)(cy + uy * (float)r_outer);
+
+                    if (is_sos) {
+                        lv_draw_line_dsc_t sos_line;
+                        lv_draw_line_dsc_init(&sos_line);
+                        sos_line.color = CLR_RED;
+                        sos_line.width = 2;
+                        lv_point_t p0 = { (lv_coord_t)cx, (lv_coord_t)cy };
+                        lv_point_t p1 = { (lv_coord_t)ex, (lv_coord_t)ey };
+                        lv_draw_line(draw_ctx, &sos_line, &p0, &p1);
+                    }
+
+                    // Pointer triangle along edge pointing outward toward peer
+                    float px_perp = -uy;
+                    float py_perp =  ux;
+                    lv_point_t tip   = { (lv_coord_t)(ex + ux * 5.0f), (lv_coord_t)(ey + uy * 5.0f) };
+                    lv_point_t left  = { (lv_coord_t)(ex - ux * 5.0f - px_perp * 5.0f),
+                                         (lv_coord_t)(ey - uy * 5.0f - py_perp * 5.0f) };
+                    lv_point_t right = { (lv_coord_t)(ex - ux * 5.0f + px_perp * 5.0f),
+                                         (lv_coord_t)(ey - uy * 5.0f + py_perp * 5.0f) };
+
+                    lv_draw_line_dsc_t ptr_dsc;
+                    lv_draw_line_dsc_init(&ptr_dsc);
+                    ptr_dsc.color = pcol;
+                    ptr_dsc.width = 2;
+                    lv_draw_line(draw_ctx, &ptr_dsc, &left, &tip);
+                    lv_draw_line(draw_ctx, &ptr_dsc, &tip, &right);
+                    lv_draw_line(draw_ctx, &ptr_dsc, &right, &left);
+
+                    if (p->dist_m >= 1000.0f) {
+                        snprintf(tag, sizeof(tag), "%s %.1fk", p->callsign, p->dist_m / 1000.0f);
+                    } else {
+                        snprintf(tag, sizeof(tag), "%s %dm", p->callsign, (int)p->dist_m);
+                    }
+                    lv_draw_label_dsc_t plbl;
+                    lv_draw_label_dsc_init(&plbl);
+                    plbl.color = pcol;
+                    plbl.font  = f->xs;
+                    int16_t lx = (int16_t)(ex - ux * 26.0f - 24);
+                    int16_t ly = (int16_t)(ey - uy * 18.0f - 6);
+                    if (lx < coords.x1 + 2) lx = coords.x1 + 2;
+                    if (lx > coords.x2 - 64) lx = coords.x2 - 64;
+                    if (ly < coords.y1 + 2) ly = coords.y1 + 2;
+                    if (ly > coords.y2 - 14) ly = coords.y2 - 14;
+                    lv_area_t larea = { (lv_coord_t)lx, (lv_coord_t)ly,
+                                        (lv_coord_t)(lx + 72), (lv_coord_t)(ly + 14) };
+                    lv_draw_label(draw_ctx, &plbl, &larea, tag, NULL);
+                }
+            }
+        }
+    }
+
     // 3. User Marker at center (cx, cy)
     if (g_snap.gps.fix_valid) {
         if (g_snap.gps.speed_kmh >= 0.5f) {
@@ -408,6 +600,36 @@ void ui_vm_map_draw_cb(lv_event_t *e)
         lv_area_t dot_area = { (lv_coord_t)(cx - 4), (lv_coord_t)(cy - 4),
                                (lv_coord_t)(cx + 4), (lv_coord_t)(cy + 4) };
         lv_draw_rect(draw_ctx, &dot_dsc, &dot_area);
+    }
+}
+
+void ui_vm_btn_sos_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    UiWidgets *w = (UiWidgets *)lv_event_get_user_data(e);
+
+    static uint32_t s_sos_press_ms = 0;
+    static bool     s_sos_toggled  = false;
+
+    if (code == LV_EVENT_PRESSED) {
+        s_sos_press_ms = millis();
+        s_sos_toggled  = false;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (!s_sos_toggled && s_sos_press_ms != 0 && (millis() - s_sos_press_ms) >= 3000UL) {
+            s_sos_toggled = true;
+            g_snap.sys.sos_active = !g_snap.sys.sos_active;
+            Serial.printf("[TEAM] Local SOS %s (3s hold)\n", g_snap.sys.sos_active ? "ACTIVATED" : "CLEARED");
+            if (w && w->t0_map_area) {
+                lv_obj_invalidate(w->t0_map_area);
+            }
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (!s_sos_toggled && code == LV_EVENT_RELEASED && w && w->t0_lbl_map_note) {
+            lv_label_set_text(w->t0_lbl_map_note, "Hold SOS 3s to toggle alert");
+            lv_obj_set_style_text_color(w->t0_lbl_map_note, CLR_YELLOW, 0);
+        }
+        s_sos_press_ms = 0;
+        s_sos_toggled  = false;
     }
 }
 

@@ -23,6 +23,12 @@ void ui_dashboard_init(void);
  */
 void ui_dashboard_update(const SensorSnapshot *snap);
 
+/**
+ * @brief Chuyển ngay sang Tile 0 (Bản đồ Radar) — dùng khi có báo động SOS từ đồng đội.
+ * @note  Phải gọi TRONG vùng hal_display_lock() / hal_display_unlock().
+ */
+void ui_dashboard_show_nav_tile(void);
+
 #ifdef __cplusplus
 }
 #endif

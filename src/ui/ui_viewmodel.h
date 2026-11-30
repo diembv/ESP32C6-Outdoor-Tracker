@@ -20,7 +20,7 @@ typedef struct {
     char       coords[96];
     char       env[128];
 
-    // Tile 0: Navigation
+    // Tile 0: Navigation & Team Beacon
     char       route_name[32];
     char       zoom[16];
     char       dist_rem[32];
@@ -28,6 +28,11 @@ typedef struct {
     lv_color_t xte_color;
     char       course[32];
     char       speed_alt[32];
+    char       map_note[64];
+    lv_color_t map_note_color;
+    lv_color_t map_border_color;
+    uint8_t    map_border_width;
+    bool       sos_active;
 
     // Tile 2: System
     char       gps_stats[48];
@@ -52,6 +57,7 @@ void ui_vm_format(const SensorSnapshot *snap, UiViewModel *out_vm);
  */
 void ui_vm_btn_zoom_cb(lv_event_t *e);
 void ui_vm_btn_route_cb(lv_event_t *e);
+void ui_vm_btn_sos_cb(lv_event_t *e);
 void ui_vm_map_draw_cb(lv_event_t *e);
 void ui_vm_dd_mode_cb(lv_event_t *e);
 void ui_vm_btn_mode_cb(lv_event_t *e);

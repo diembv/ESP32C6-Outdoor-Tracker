@@ -24,6 +24,7 @@
 #include "core/baro_fusion.h"
 #include "core/track_logger.h"
 #include "core/team_config.h"
+#include "core/team_beacon.h"
 #include "connectivity/wifi_sync.h"
 #include "connectivity/ble_service.h"
 #include "route_nav.h"
@@ -166,6 +167,8 @@ void setup() {
 #endif
 
     baro_fusion_init();
+    team_config_init();
+    team_beacon_init();
 
     // ── I2C + Power + Sensors ─────────────────────────────────────────────────
     hal_i2c_init(BOARD_I2C_SDA_PIN, BOARD_I2C_SCL_PIN, BOARD_I2C_FREQ_HZ);
@@ -222,6 +225,7 @@ static void perform_safe_power_off(uint32_t now) {
 #endif
     }
 
+    team_beacon_stop();
     wifi_sync_stop();
     ble_service_stop();
 
@@ -283,8 +287,11 @@ void loop() {
         }
     }
     if (hal_power_consume_ble_toggle_req()) {
-        if (!ble_service_is_active() && wifi_sync_is_active()) {
-            wifi_sync_stop();
+        if (!ble_service_is_active()) {
+            team_beacon_stop();
+            if (wifi_sync_is_active()) {
+                wifi_sync_stop();
+            }
         }
         ble_service_toggle();
         if (hal_display_lock(200)) {
@@ -506,9 +513,19 @@ void loop() {
         }
     }
 
-    // ── 9. On-Demand Connectivity (Wi-Fi Sync & NimBLE) ──────────────────────
+    // ── 9. On-Demand Connectivity (Wi-Fi Sync, NimBLE & Team Beacon Offline) ─
     wifi_sync_loop();
     ble_service_loop();
+    team_beacon_loop(&g_snap, now);
+
+    if (team_beacon_consume_sos_wakeup()) {
+        set_screen_state(true, "Team SOS");
+        if (hal_display_lock(300)) {
+            ui_dashboard_show_nav_tile();
+            ui_dashboard_update(&g_snap);
+            hal_display_unlock();
+        }
+    }
 
     // ── 10. Nhường CPU cho FreeRTOS task khác ────────────────────────────────
     delay(5);

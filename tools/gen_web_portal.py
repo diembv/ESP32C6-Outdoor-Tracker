@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Generates include/web_portal_gz.h containing a gzipped Embedded Lite Portal
-for the ESP32 Outdoor GPS Tracker (http://192.168.4.1).
+for the ESP32 Outdoor GPS Tracker (http://192.168.4.1) — includes Status,
+SD Logs, GPX->BIN Routes, Team Beacon & Peers, and Web OTA Firmware Update.
 """
 
 import gzip
@@ -15,24 +16,28 @@ HTML_PORTAL = r"""<!DOCTYPE html>
 <title>Outdoor Tracker Sync</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#000;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:12px;max-width:600px;margin:0 auto}
-h1{font-size:18px;color:#00ffff;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
-.badge{font-size:11px;background:#0f172a;border:1px solid #1e293b;padding:3px 8px;border-radius:12px;color:#00ff87}
-.tabs{display:flex;gap:6px;margin-bottom:12px}
-.tab{flex:1;padding:8px;background:#0d1117;border:1px solid #21262d;border-radius:8px;color:#94a3b8;font-size:13px;font-weight:600;text-align:center;cursor:pointer}
-.tab.active{background:#162032;border-color:#00ffff;color:#00ffff}
-.card{background:#0d1117;border:1px solid #21262d;border-radius:10px;padding:12px;margin-bottom:10px}
-.row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #161b22;font-size:13px}
+body{background:#090c10;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:12px;max-width:600px;margin:0 auto}
+h1{font-size:18px;color:#38bdf8;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+.badge{font-size:11px;background:#111827;border:1px solid #1f2937;padding:3px 9px;border-radius:12px;color:#34d399}
+.tabs{display:flex;gap:5px;margin-bottom:12px}
+.tab{flex:1;padding:8px 4px;background:#0f141b;border:1px solid #1e2631;border-radius:8px;color:#94a3b8;font-size:12px;font-weight:600;text-align:center;cursor:pointer}
+.tab.active{background:#172536;border-color:#38bdf8;color:#f8fafc}
+.card{background:#0f141b;border:1px solid #1e2631;border-radius:10px;padding:12px;margin-bottom:10px}
+.sub{font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;font-weight:700}
+.row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #161d26;font-size:13px;gap:8px}
 .row:last-child{border-bottom:none}
-.k{color:#6b7280}.v{color:#f8fafc;font-weight:600}
-button,.btn{background:#1f2937;color:#f8fafc;border:1px solid #374151;padding:7px 11px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer}
-button.pri{background:#0369a1;border-color:#0284c7;color:#fff}
-button.ok{background:#065f46;border-color:#10b981;color:#fff}
-button.del{background:#7f1d1d;border-color:#ef4444;color:#fff}
-input,select{width:100%;padding:8px;margin:4px 0 10px;background:#000;color:#fff;border:1px solid #30363d;border-radius:6px;font-size:13px}
+.k{color:#64748b;font-size:12px}.v{color:#f8fafc;font-weight:600}
+button,.btn{background:#1e293b;color:#f8fafc;border:1px solid #334155;padding:7px 11px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer}
+button.pri{background:#0284c7;border-color:#0369a1;color:#fff}
+button.ok{background:#059669;border-color:#047857;color:#fff}
+button.del{background:#991b1b;border-color:#dc2626;color:#fff}
+button:disabled{opacity:.5;cursor:not-allowed}
+input,select{width:100%;padding:8px;margin:4px 0 10px;background:#090c10;color:#fff;border:1px solid #283241;border-radius:6px;font-size:13px}
 label{font-size:12px;color:#94a3b8;display:block;margin-top:4px}
 .hidden{display:none}
-#msg{font-size:12px;color:#00ff87;margin-bottom:8px;min-height:16px}
+#msg{font-size:12px;color:#34d399;margin-bottom:8px;min-height:16px}
+.pbar{width:100%;height:10px;background:#1e293b;border-radius:5px;overflow:hidden;margin:8px 0}
+.pfill{height:100%;width:0%;background:#0284c7;transition:width .15s}
 </style>
 </head>
 <body>
@@ -43,6 +48,7 @@ label{font-size:12px;color:#94a3b8;display:block;margin-top:4px}
   <div class="tab" onclick="sw('lg',this)">Logs</div>
   <div class="tab" onclick="sw('rt',this)">Routes</div>
   <div class="tab" onclick="sw('tm',this)">Team</div>
+  <div class="tab" onclick="sw('ot',this)">OTA</div>
 </div>
 
 <div id="st" class="pane">
@@ -56,8 +62,10 @@ label{font-size:12px;color:#94a3b8;display:block;margin-top:4px}
 
 <div id="rt" class="pane hidden">
   <div class="card">
-    <label>Upload GPX (Auto RDP Compress -> active.bin)</label>
+    <div class="sub">Upload GPX (Auto RDP -> .bin)</div>
     <input type="file" id="gpxFile" accept=".gpx">
+    <label>Save filename on SD (/sdcard/routes/)</label>
+    <input type="text" id="rtName" value="active.bin" maxlength="32">
     <label>RDP Tolerance (meters)</label>
     <input type="number" id="rdpTol" value="5" min="1" max="50">
     <button class="pri" style="width:100%" onclick="uploadGpx()">Compress &amp; Upload Route</button>
@@ -67,30 +75,48 @@ label{font-size:12px;color:#94a3b8;display:block;margin-top:4px}
 
 <div id="tm" class="pane hidden">
   <div class="card">
-    <label><input type="checkbox" id="tmEn" style="width:auto;margin-right:6px">Enable Team Beacon</label>
+    <div class="sub">Team Beacon Config (ESP-NOW LR)</div>
+    <label><input type="checkbox" id="tmEn" style="width:auto;margin-right:6px">Enable Team Beacon Offline</label>
     <label>Team PIN (1-65535)</label><input type="number" id="tmId" value="1024">
     <label>Node ID (1-8)</label><input type="number" id="tmNd" value="1" min="1" max="8">
     <label>Callsign (max 6 chars)</label><input type="text" id="tmCs" maxlength="6" value="HIKER1">
     <label>Separation Alert (m)</label><input type="number" id="tmAd" value="250" min="50" max="5000">
     <button class="ok" style="width:100%" onclick="saveTeam()">Save Team Config</button>
   </div>
+  <div class="card">
+    <div class="sub">Last Seen Teammates</div>
+    <div id="prBox" class="k">No peers recorded yet</div>
+  </div>
+</div>
+
+<div id="ot" class="pane hidden">
+  <div class="card">
+    <div class="sub">Wireless Firmware Update (OTA)</div>
+    <div id="otaInfo" class="k" style="margin-bottom:8px">Select compiled ESP32 firmware (.bin)</div>
+    <input type="file" id="fwFile" accept=".bin">
+    <div class="pbar"><div class="pfill" id="otaBar"></div></div>
+    <div class="k" id="otaPct" style="margin-bottom:8px">Ready</div>
+    <button class="pri" id="otaBtn" style="width:100%" onclick="startOta()">Flash Firmware &amp; Reboot</button>
+  </div>
 </div>
 
 <script>
 const $=id=>document.getElementById(id);
-function msg(t,err){const m=$('msg');m.style.color=err?'#ff3b30':'#00ff87';m.textContent=t;}
+function msg(t,err){const m=$('msg');m.style.color=err?'#f87171':'#34d399';m.textContent=t;}
 function sw(id,el){
   document.querySelectorAll('.pane').forEach(p=>p.classList.add('hidden'));
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   $(id).classList.remove('hidden');el.classList.add('active');
-  if(id==='st')loadStatus();if(id==='lg')loadLogs();if(id==='rt')loadRoutes();if(id==='tm')loadTeam();
+  if(id==='st')loadStatus();if(id==='lg')loadLogs();if(id==='rt')loadRoutes();if(id==='tm')loadTeam();if(id==='ot')loadStatus();
 }
 async function loadStatus(){
   try{
     const d=await(await fetch('/api/status')).json();
     $('bdg').textContent=d.bat_pct+'%';
+    $('otaInfo').textContent=`Current: ${d.board} | Partition: ${d.ota_part||'app'} | Build: ${d.fw_build||'--'}`;
     $('stBox').innerHTML=[
       ['Board',d.board],
+      ['Firmware',(d.fw_build||'--')+' ('+(d.ota_part||'app')+')'],
       ['Battery',d.bat_v.toFixed(2)+' V ('+d.bat_pct+'%)'],
       ['GPS',d.gps_fix?('FIX '+d.sats+' sats'):('Searching ('+d.sats+' sats)')],
       ['Coords',d.gps_fix?(d.lat.toFixed(6)+', '+d.lon.toFixed(6)):'--'],
@@ -125,9 +151,9 @@ async function dlGpx(name){
   const txt=await(await fetch('/api/logs/download?name='+encodeURIComponent(name))).text();
   const lines=txt.trim().split(/\r?\n/);
   let pts='';
-  for(let i=1;i<lines.length;i++){
-    const c=lines[i].split(',');if(c.length<4)continue;
-    const t=new Date(parseInt(c[0],10)*1000).toISOString();
+  for(let i=0;i<lines.length;i++){
+    const c=lines[i].split(',');if(c.length<4||isNaN(parseFloat(c[0])))continue;
+    const t=new Date(parseFloat(c[0])*1000).toISOString();
     pts+=`<trkpt lat="${c[1]}" lon="${c[2]}"><ele>${c[3]}</ele><time>${t}</time></trkpt>\n`;
   }
   const gpx=`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="OutdoorTracker" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${name}</name><trkseg>\n${pts}</trkseg></trk></gpx>`;
@@ -209,13 +235,15 @@ async function uploadGpx(){
   dv.setFloat32(12,dist,true);dv.setFloat32(16,minLa,true);dv.setFloat32(20,maxLa,true);
   dv.setFloat32(24,minLo,true);dv.setFloat32(28,maxLo,true);
   const nm=fi.name.replace(/\.gpx$/i,'').slice(0,31);
-  for(let i=0;i<nm.length;i++)u8[32+i]=nm.charCodeAt(i);
+  for(let i=0;i<nm.length;i++)u8[32+i]=nm.charCodeAt(0);
   for(let i=0;i<pts.length;i++){
     dv.setFloat32(96+i*8,pts[i][0],true);
     dv.setFloat32(96+i*8+4,pts[i][1],true);
   }
-  const res=await fetch('/api/routes/upload?name=active.bin',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:buf});
-  if(res.ok){msg(`Uploaded active.bin (${raw.length}->${pts.length} pts, ${dist.toFixed(1)} km)`);loadRoutes();}
+  let outName=($('rtName').value||'active.bin').trim();
+  if(!outName.toLowerCase().endsWith('.bin'))outName+='.bin';
+  const res=await fetch('/api/routes/upload?name='+encodeURIComponent(outName),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:buf});
+  if(res.ok){msg(`Uploaded ${outName} (${raw.length}->${pts.length} pts, ${dist.toFixed(1)} km)`);loadRoutes();}
   else msg('Upload failed',1);
 }
 async function loadTeam(){
@@ -224,6 +252,13 @@ async function loadTeam(){
     $('tmEn').checked=!!d.enabled;$('tmId').value=d.team_id||1024;
     $('tmNd').value=d.node_id||1;$('tmCs').value=d.callsign||'HIKER1';
     $('tmAd').value=d.alert_dist_m||250;
+    const p=await(await fetch('/api/team/peers')).json();
+    if(p.peers&&p.peers.length){
+      $('prBox').innerHTML=p.peers.map(x=>`<div class="row">
+        <div><span class="v" style="color:${x.sos?'#f87171':'#38bdf8'}">${x.sos?'[SOS] ':''}${x.callsign} (#${x.node_id})</span>
+        <div class="k">Alt ${x.alt_m}m (${x.delta_alt_m>=0?'+':''}${x.delta_alt_m}m) &bull; Bat ${x.bat_pct}%</div></div>
+        <div class="v">${Math.round(x.dist_m)}m <span class="k">(${x.age_s}s ago)</span></div></div>`).join('');
+    }else{$('prBox').innerHTML='<div class="k">No peers cached yet</div>';}
   }catch(e){}
 }
 async function saveTeam(){
@@ -233,6 +268,39 @@ async function saveTeam(){
   });
   const r=await fetch('/api/team',{method:'POST',headers:{'Content-Type':'application/json'},body});
   msg(r.ok?'Team config saved':'Save failed',!r.ok);
+}
+async function startOta(){
+  const fi=$('fwFile').files[0];
+  if(!fi){msg('Select firmware .bin first',1);return;}
+  const head=new Uint8Array(await fi.slice(0,4).arrayBuffer());
+  if(head[0]!==0xe9){
+    msg('Invalid ESP32 firmware .bin (missing 0xE9 header — did you pick a route file?)',1);
+    return;
+  }
+  if(!confirm(`Flash ${fi.name} (${(fi.size/1024).toFixed(0)} KB) to device?`))return;
+  $('otaBtn').disabled=true;
+  const fd=new FormData();fd.append('firmware',fi,fi.name);
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/ota',true);
+  xhr.upload.onprogress=e=>{
+    if(e.lengthComputable){
+      const pct=Math.round((e.loaded/e.total)*100);
+      $('otaBar').style.width=pct+'%';
+      $('otaPct').textContent=`Uploading: ${pct}% (${(e.loaded/1024).toFixed(0)} / ${(e.total/1024).toFixed(0)} KB)`;
+    }
+  };
+  xhr.onload=()=>{
+    $('otaBtn').disabled=false;
+    if(xhr.status===200){
+      $('otaBar').style.width='100%';
+      $('otaPct').textContent='Flash complete! Device is rebooting...';
+      msg('OTA complete! Reconnect Wi-Fi if needed.');
+    }else{
+      msg('OTA failed: '+xhr.responseText,1);
+    }
+  };
+  xhr.onerror=()=>{$('otaBtn').disabled=false;msg('OTA connection lost (device may be rebooting)',1);};
+  xhr.send(fd);
 }
 loadStatus();
 </script>

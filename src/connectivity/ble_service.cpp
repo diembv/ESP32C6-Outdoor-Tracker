@@ -8,6 +8,7 @@
 #include "core/baro_fusion.h"
 #include "core/track_logger.h"
 #include "core/team_config.h"
+#include "core/team_beacon.h"
 #include "hal/hal_power.h"
 
 #include <Arduino.h>
@@ -18,6 +19,7 @@ extern SensorSnapshot g_snap;
 
 #define BLE_SVC_UUID        "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
 #define BLE_CHAR_TELEM_UUID "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
+#define BLE_CHAR_PEERS_UUID "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
 #define BLE_CHAR_CTRL_UUID  "6E400004-B5A3-F393-E0A9-E50E24DCCA9E"
 
 #pragma pack(push, 1)
@@ -34,14 +36,26 @@ typedef struct {
     uint32_t uptime_s;      // Uptime in seconds
     uint8_t  reserved[8];   // Padding to 32 bytes
 } BleTelemetryPacket;
+
+typedef struct {
+    uint8_t  node_id;       // 1..8
+    uint8_t  flags;         // BIT0..3: TEAM_FLAG_* | BIT4: stale | BIT5: lost
+    char     callsign[6];   // 6-char ASCII callsign
+    int32_t  lat_e7;        // Latitude * 1e7
+    int32_t  lon_e7;        // Longitude * 1e7
+    int16_t  alt_m;         // Altitude in meters
+    uint8_t  bat_pct;       // Battery 0..100%
+    uint8_t  age_s_cap;     // Age in seconds (capped at 255)
+} BlePeerRecord;            // 20 bytes per peer
 #pragma pack(pop)
 
-static bool                s_ble_inited = false;
-static bool                s_active     = false;
-static bool                s_connected  = false;
-static uint32_t            s_last_tx    = 0;
-static NimBLEServer       *s_server     = nullptr;
-static NimBLECharacteristic *s_telem_chr = nullptr;
+static bool                  s_ble_inited = false;
+static bool                  s_active     = false;
+static bool                  s_connected  = false;
+static uint32_t              s_last_tx    = 0;
+static NimBLEServer         *s_server     = nullptr;
+static NimBLECharacteristic *s_telem_chr  = nullptr;
+static NimBLECharacteristic *s_peers_chr  = nullptr;
 
 class TrackerServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer *pServer, NimBLEConnInfo &connInfo) override {
@@ -125,6 +139,11 @@ bool ble_service_start(void)
 
         s_telem_chr = svc->createCharacteristic(
             BLE_CHAR_TELEM_UUID,
+            NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
+        );
+
+        s_peers_chr = svc->createCharacteristic(
+            BLE_CHAR_PEERS_UUID,
             NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
         );
 
@@ -219,4 +238,34 @@ void ble_service_loop(void)
 
     s_telem_chr->setValue((const uint8_t *)&pkt, sizeof(pkt));
     s_telem_chr->notify();
+
+    // Update cached Team Peer Snapshot (0x0003) every 2 seconds
+    static uint8_t s_peer_tick = 0;
+    if (s_peers_chr && (++s_peer_tick % 2U == 0U)) {
+        uint8_t max_slots = 0;
+        const TeamPeerNode *peers = team_beacon_get_peers(&max_slots);
+        BlePeerRecord recs[TEAM_BEACON_MAX_PEERS];
+        uint8_t cnt = 0;
+        for (uint8_t i = 0; i < max_slots && cnt < TEAM_BEACON_MAX_PEERS; i++) {
+            const TeamPeerNode *p = &peers[i];
+            if (!p->valid) continue;
+            BlePeerRecord &r = recs[cnt++];
+            memset(&r, 0, sizeof(r));
+            r.node_id = p->node_id;
+            r.flags   = (uint8_t)(p->flags & 0x0FU);
+            if (p->stale) r.flags |= (1U << 4);
+            if (p->lost)  r.flags |= (1U << 5);
+            memcpy(r.callsign, p->callsign, 6);
+            r.lat_e7  = (int32_t)(p->lat * 1e7);
+            r.lon_e7  = (int32_t)(p->lon * 1e7);
+            r.alt_m   = p->alt_m;
+            r.bat_pct = p->bat_pct;
+            uint32_t age_s = (now - p->last_seen_ms) / 1000UL;
+            r.age_s_cap = (uint8_t)(age_s > 255UL ? 255U : age_s);
+        }
+        s_peers_chr->setValue((const uint8_t *)recs, cnt * sizeof(BlePeerRecord));
+        if (cnt > 0) {
+            s_peers_chr->notify();
+        }
+    }
 }

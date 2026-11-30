@@ -13,6 +13,8 @@ typedef struct {
 
     // ── Tile 0: Navigation & Breadcrumb Map ───────────────────────────────────
     lv_obj_t *t0_lbl_route_name;
+    lv_obj_t *t0_btn_sos;
+    lv_obj_t *t0_lbl_sos;
     lv_obj_t *t0_btn_zoom;
     lv_obj_t *t0_lbl_zoom;
     lv_obj_t *t0_map_area;
