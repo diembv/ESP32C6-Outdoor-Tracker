@@ -11,6 +11,10 @@
 
 #include <Arduino.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <lvgl.h>
 #include "boards/board_select.h"
 #include "app_types.h"
@@ -235,6 +239,126 @@ static void perform_safe_power_off(uint32_t now) {
     }
 
     hal_power_shutdown();
+}
+
+static void handle_serial_commands(void) {
+    static char cmd_buf[96];
+    static size_t cmd_len = 0;
+
+    while (Serial.available() > 0) {
+        char c = (char)Serial.read();
+        if (c == '\r') continue;
+        if (c == '\n') {
+            cmd_buf[cmd_len] = '\0';
+            cmd_len = 0;
+            if (cmd_buf[0] == '\0') continue;
+
+            if (strcmp(cmd_buf, "SD_LS") == 0) {
+                Serial.println(F("<<<SD_LS_BEGIN>>>"));
+                if (g_snap.sys.sd_ok) {
+#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
+                    bool locked = hal_display_lock(1000);
+#else
+                    bool locked = true;
+#endif
+                    if (locked) {
+                        DIR *dir = opendir("/sdcard/logs");
+                        if (dir) {
+                            struct dirent *ent;
+                            while ((ent = readdir(dir)) != NULL) {
+                                if (ent->d_name[0] == '.') continue;
+                                char full[160];
+                                snprintf(full, sizeof(full), "/sdcard/logs/%s", ent->d_name);
+                                struct stat st;
+                                uint32_t sz = 0, mt = 0;
+                                if (stat(full, &st) == 0) {
+                                    sz = (uint32_t)st.st_size;
+                                    if (st.st_mtime > 0) mt = (uint32_t)st.st_mtime;
+                                }
+                                Serial.printf("%s|%lu|%lu\n", ent->d_name, (unsigned long)sz, (unsigned long)mt);
+                            }
+                            closedir(dir);
+                        }
+#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
+                        hal_display_unlock();
+#endif
+                    }
+                }
+                Serial.println(F("<<<SD_LS_END>>>"));
+                Serial.flush();
+            } else if (strncmp(cmd_buf, "SD_GET ", 7) == 0) {
+                char fname[64] = {0};
+                unsigned long req_off = 0, req_len = 0;
+                int parsed = sscanf(cmd_buf + 7, "%63s %lu %lu", fname, &req_off, &req_len);
+                if (parsed < 1 || fname[0] == '\0' || strstr(fname, "..") || strchr(fname, '/') || strchr(fname, '\\')) {
+                    Serial.println(F("<<<SD_GET_ERR INVALID_NAME>>>"));
+                    continue;
+                }
+                char full[160];
+                snprintf(full, sizeof(full), "/sdcard/logs/%s", fname);
+                uint32_t file_size = 0;
+                bool ok = false;
+#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
+                if (hal_display_lock(1000)) {
+#endif
+                    struct stat st;
+                    if (stat(full, &st) == 0) {
+                        file_size = (uint32_t)st.st_size;
+                        ok = true;
+                    }
+#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
+                    hal_display_unlock();
+                }
+#endif
+                if (!ok) {
+                    Serial.println(F("<<<SD_GET_ERR NOT_FOUND>>>"));
+                    continue;
+                }
+                uint32_t start_off = (parsed >= 2 && req_off < file_size) ? (uint32_t)req_off : 0;
+                uint32_t end_off   = (parsed >= 3 && req_len > 0 && start_off + req_len < file_size)
+                                         ? (uint32_t)(start_off + req_len)
+                                         : file_size;
+                uint32_t send_len  = (start_off < end_off) ? (end_off - start_off) : 0;
+
+                Serial.printf("<<<SD_GET_BEGIN %s %lu %lu>>>\n", fname, (unsigned long)send_len, (unsigned long)file_size);
+                delay(5);
+                uint32_t offset = start_off;
+                uint8_t rbuf[1024];
+                while (offset < end_off) {
+                    size_t want = (end_off - offset > sizeof(rbuf)) ? sizeof(rbuf) : (end_off - offset);
+                    size_t n = 0;
+#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
+                    if (hal_display_lock(1000)) {
+#endif
+                        FILE *fp = fopen(full, "rb");
+                        if (fp) {
+                            if (fseek(fp, (long)offset, SEEK_SET) == 0) {
+                                n = fread(rbuf, 1, want, fp);
+                            }
+                            fclose(fp);
+                        }
+#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
+                        hal_display_unlock();
+                    }
+#endif
+                    if (n == 0) break;
+                    size_t pos = 0;
+                    while (pos < n) {
+                        size_t step = (n - pos > 32) ? 32 : (n - pos);
+                        Serial.write(rbuf + pos, step);
+                        pos += step;
+                        delay(2);
+                    }
+                    offset += (uint32_t)n;
+                }
+                delay(10);
+                Serial.println(F("\n<<<SD_GET_END>>>"));
+                Serial.flush();
+            }
+        } else if (cmd_len + 1 < sizeof(cmd_buf)) {
+            cmd_buf[cmd_len++] = c;
+        }
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -527,6 +651,9 @@ void loop() {
         }
     }
 
-    // ── 10. Nhường CPU cho FreeRTOS task khác ────────────────────────────────
+    // ── 10. Serial SD utility commands (SD_LS / SD_GET <file>) ───────────────
+    handle_serial_commands();
+
+    // ── 11. Nhường CPU cho FreeRTOS task khác ────────────────────────────────
     delay(5);
 }

@@ -38,6 +38,7 @@ typedef struct {
     int16_t  alt_m;        // Calibrated baro/GPS altitude (m)
     uint8_t  bat_pct;      // Battery 0..100%
     uint8_t  course_div2;  // Course / 2 (0..179 -> 0..358 deg)
+    uint8_t  reserved;     // Padding to 28 bytes
     uint16_t crc16;        // CRC-16/CCITT-FALSE over first 26 bytes
 } TeamBeaconPacket;
 #pragma pack(pop)

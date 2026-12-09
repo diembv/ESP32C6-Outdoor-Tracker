@@ -48,6 +48,14 @@ static uint32_t     s_session_start_ms = 0;
 static uint32_t     s_points_logged    = 0;
 static ActivityMode s_activity_mode    = ACTIVITY_MODE_HIKE;
 
+// 2D HDOP-Adaptive Kalman Filter state (reduces canopy multipath & stationary drift)
+static bool         s_kf_inited        = false;
+static double       s_kf_lat           = 0.0;
+static double       s_kf_lon           = 0.0;
+static float        s_kf_var_m2        = 25.0f;
+static uint32_t     s_kf_last_ms       = 0;
+static uint8_t      s_kf_consec_out    = 0;
+
 static float haversine_distance_m(double lat1, double lon1, double lat2, double lon2) {
     static constexpr double EARTH_RADIUS_M = 6371000.0;
     double dlat = (lat2 - lat1) * (M_PI / 180.0);
@@ -145,6 +153,12 @@ void track_logger_toggle(SensorSnapshot *snap, uint32_t now_ms) {
         s_last_lat         = 0.0;
         s_last_lon         = 0.0;
         s_session_start_ms = now_ms;
+        s_kf_inited        = false;
+        s_kf_lat           = 0.0;
+        s_kf_lon           = 0.0;
+        s_kf_var_m2        = 25.0f;
+        s_kf_last_ms       = now_ms;
+        s_kf_consec_out    = 0;
 
         if (snap->gps.date_valid && snap->gps.time_valid) {
             const char *mode_prefix = (s_activity_mode == ACTIVITY_MODE_BIKE) ? "CYCLING" : "HIKING";
@@ -228,16 +242,85 @@ void track_logger_log(SensorSnapshot *snap, uint32_t now_ms) {
         has_ele = true;
     }
 
-    bool gps_quality_ok = (snap->gps.hdop <= 2.2f && snap->gps.satellites >= 5);
+    bool gps_quality_ok = (snap->gps.hdop > 0.0f && snap->gps.hdop <= 2.5f && snap->gps.satellites >= 5);
 
     double log_lat = s_last_lat;
     double log_lon = s_last_lon;
 
     if (gps_quality_ok) {
-        if (s_last_lat != 0.0 && s_last_lon != 0.0) {
-            float dist = haversine_distance_m(s_last_lat, s_last_lon,
-                                              snap->gps.latitude, snap->gps.longitude);
-            if (dist > 1.0f) {
+        double raw_lat = snap->gps.latitude;
+        double raw_lon = snap->gps.longitude;
+
+        if (!s_kf_inited) {
+            s_kf_lat        = raw_lat;
+            s_kf_lon        = raw_lon;
+            float sig0      = snap->gps.hdop * 4.5f;
+            if (sig0 < 3.5f) sig0 = 3.5f;
+            s_kf_var_m2     = sig0 * sig0;
+            s_kf_last_ms    = now_ms;
+            s_kf_consec_out = 0;
+            s_kf_inited     = true;
+            s_last_lat      = s_kf_lat;
+            s_last_lon      = s_kf_lon;
+        } else {
+            float dt_s = (now_ms > s_kf_last_ms) ? ((float)(now_ms - s_kf_last_ms) / 1000.0f) : 1.0f;
+            if (dt_s < 0.2f) dt_s = 0.2f;
+            if (dt_s > 60.0f) dt_s = 60.0f;
+
+            float jump_m   = haversine_distance_m(s_kf_lat, s_kf_lon, raw_lat, raw_lon);
+            float max_spd  = (s_activity_mode == ACTIVITY_MODE_BIKE) ? 22.0f : 4.5f; // m/s
+            float max_jump = max_spd * dt_s + 14.0f;
+            if (max_jump < 18.0f) max_jump = 18.0f;
+
+            bool accept_sample = true;
+            if (jump_m > max_jump) {
+                s_kf_consec_out++;
+                if (s_kf_consec_out >= 5) {
+                    // Re-lock after 5 consecutive jumps (e.g. emerged from deep canopy/tunnel)
+                    s_kf_lat        = raw_lat;
+                    s_kf_lon        = raw_lon;
+                    s_kf_var_m2     = 25.0f;
+                    s_kf_consec_out = 0;
+                } else {
+                    accept_sample = false;
+                }
+            } else {
+                s_kf_consec_out = 0;
+            }
+
+            if (accept_sample) {
+                float stop_kmh = (s_activity_mode == ACTIVITY_MODE_BIKE) ? 1.5f : 0.8f;
+                bool is_stationary_noise = (v < stop_kmh && jump_m < 8.0f);
+
+                if (!is_stationary_noise) {
+                    float v_mps = v / 3.6f;
+                    float q_mps = v_mps * 0.85f;
+                    if (q_mps < 0.6f) q_mps = 0.6f;
+                    if (q_mps > 12.0f) q_mps = 12.0f;
+
+                    // Predict variance
+                    s_kf_var_m2 += (q_mps * q_mps) * dt_s;
+
+                    // Measurement noise scaled by HDOP (heavily damps canopy multipath)
+                    float sigma_m = snap->gps.hdop * 4.5f;
+                    if (sigma_m < 3.5f)  sigma_m = 3.5f;
+                    if (sigma_m > 25.0f) sigma_m = 25.0f;
+                    float r_m2 = sigma_m * sigma_m;
+
+                    float k_gain = s_kf_var_m2 / (s_kf_var_m2 + r_m2);
+                    if (k_gain < 0.08f) k_gain = 0.08f;
+                    if (k_gain > 0.85f) k_gain = 0.85f;
+
+                    s_kf_lat    += (double)k_gain * (raw_lat - s_kf_lat);
+                    s_kf_lon    += (double)k_gain * (raw_lon - s_kf_lon);
+                    s_kf_var_m2  = (1.0f - k_gain) * s_kf_var_m2;
+                }
+                s_kf_last_ms = now_ms;
+            }
+
+            float min_step_m = (s_activity_mode == ACTIVITY_MODE_BIKE) ? 3.5f : 2.5f;
+            float dist = haversine_distance_m(s_last_lat, s_last_lon, s_kf_lat, s_kf_lon);
+            if (dist >= min_step_m) {
                 if (s_activity_mode == ACTIVITY_MODE_HIKE && has_ele && s_last_alt != 0.0f) {
                     float d_alt   = fabsf(alt - s_last_alt);
                     float dist_3d = sqrtf(dist * dist + d_alt * d_alt);
@@ -245,12 +328,9 @@ void track_logger_log(SensorSnapshot *snap, uint32_t now_ms) {
                 } else {
                     s_session_distance += dist;
                 }
-                s_last_lat = snap->gps.latitude;
-                s_last_lon = snap->gps.longitude;
+                s_last_lat = s_kf_lat;
+                s_last_lon = s_kf_lon;
             }
-        } else {
-            s_last_lat = snap->gps.latitude;
-            s_last_lon = snap->gps.longitude;
         }
         log_lat = s_last_lat;
         log_lon = s_last_lon;
