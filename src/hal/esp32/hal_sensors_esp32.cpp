@@ -69,7 +69,14 @@ void hal_sensors_init(void) {
     Serial.printf("[GPS] Init UART%d: RX=GPIO%d  TX=GPIO%d  %d baud\n",
                   BOARD_GPS_UART_NUM, BOARD_GPS_RX_PIN, BOARD_GPS_TX_PIN, BOARD_GPS_BAUD);
     s_gps_serial.begin(BOARD_GPS_BAUD, SERIAL_8N1, BOARD_GPS_RX_PIN, BOARD_GPS_TX_PIN);
-    Serial.println(F("[GPS] Dang cho NMEA data...\n"));
+    delay(80);
+    // ATGM336H (CASIC) optimal outdoor hiking config (harmlessly ignored by u-blox/Quectel):
+    // $PCAS04,3*1A = GPS + BeiDou dual-constellation
+    // $PCAS11,2*1F = Pedestrian dynamic model (tighter internal multipath filtering)
+    s_gps_serial.print("$PCAS04,3*1A\r\n");
+    delay(30);
+    s_gps_serial.print("$PCAS11,2*1F\r\n");
+    Serial.println(F("[GPS] Sent CASIC config (GPS+BDS, Pedestrian mode). Dang cho NMEA data...\n"));
 #endif
 }
 
