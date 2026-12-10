@@ -55,6 +55,13 @@ void ui_dashboard_update(const SensorSnapshot *snap)
         if (s_widgets.t1_lbl_speed)  lv_label_set_text(s_widgets.t1_lbl_speed, vm.speed);
         if (s_widgets.t1_lbl_coords) lv_label_set_text(s_widgets.t1_lbl_coords, vm.coords);
         if (s_widgets.t1_lbl_env)    lv_label_set_text(s_widgets.t1_lbl_env, vm.env);
+        if (s_widgets.t1_lbl_log_metrics) {
+            lv_label_set_text(s_widgets.t1_lbl_log_metrics, vm.log_metrics);
+        }
+        if (s_widgets.t1_lbl_log_file) {
+            lv_label_set_text(s_widgets.t1_lbl_log_file, vm.log_file);
+            lv_obj_set_style_text_color(s_widgets.t1_lbl_log_file, vm.log_file_color, 0);
+        }
     }
     // ═══ Tile 0: Navigation ═══════════════════════════════════════════════════
     else if (act_tile == s_widgets.tile[0]) {
@@ -99,15 +106,31 @@ void ui_dashboard_update(const SensorSnapshot *snap)
             lv_obj_set_style_text_color(s_widgets.t2_lbl_sd, vm.sd_color, 0);
         }
 
+        if (s_widgets.t2_btn_wifi && s_widgets.t2_lbl_btn_wifi) {
+            lv_obj_set_style_bg_color(s_widgets.t2_btn_wifi,
+                                      vm.wifi_active ? lv_color_hex(0x0369A1) : lv_color_hex(0x1F2937), 0);
+            lv_label_set_text(s_widgets.t2_lbl_btn_wifi,
+                              vm.wifi_active ? LV_SYMBOL_WIFI " ON" : LV_SYMBOL_WIFI " WIFI");
+        }
+        if (s_widgets.t2_btn_ble && s_widgets.t2_lbl_btn_ble) {
+            lv_obj_set_style_bg_color(s_widgets.t2_btn_ble,
+                                      vm.ble_active ? lv_color_hex(0x065F46) : lv_color_hex(0x1F2937), 0);
+            lv_label_set_text(s_widgets.t2_lbl_btn_ble,
+                              vm.ble_active ? LV_SYMBOL_BLUETOOTH " ON" : LV_SYMBOL_BLUETOOTH " BLE");
+        }
+    }
+
+    // Shared log & mode controls (on Tile 1 in Portrait, Tile 2 in Round/Landscape)
+    if (!act_tile || act_tile == s_widgets.tile[1] || act_tile == s_widgets.tile[2]) {
         static bool last_logging_state = false;
         if (vm.is_logging_active != last_logging_state) {
             last_logging_state = vm.is_logging_active;
             if (vm.is_logging_active) {
-                if (s_widgets.t2_lbl_btn_log) lv_label_set_text(s_widgets.t2_lbl_btn_log, "STOP (REC)");
+                if (s_widgets.t2_lbl_btn_log) lv_label_set_text(s_widgets.t2_lbl_btn_log, "STOP\n(REC)");
                 if (s_widgets.t2_btn_log)     lv_obj_set_style_bg_color(s_widgets.t2_btn_log, CLR_RED, 0);
                 if (s_widgets.t2_dd_mode)     lv_obj_add_state(s_widgets.t2_dd_mode, LV_STATE_DISABLED);
             } else {
-                if (s_widgets.t2_lbl_btn_log) lv_label_set_text(s_widgets.t2_lbl_btn_log, "START LOG");
+                if (s_widgets.t2_lbl_btn_log) lv_label_set_text(s_widgets.t2_lbl_btn_log, "START\nLOG");
                 if (s_widgets.t2_btn_log)     lv_obj_set_style_bg_color(s_widgets.t2_btn_log, lv_color_hex(0x2A3B4C), 0);
                 if (s_widgets.t2_dd_mode)     lv_obj_clear_state(s_widgets.t2_dd_mode, LV_STATE_DISABLED);
             }
@@ -116,22 +139,10 @@ void ui_dashboard_update(const SensorSnapshot *snap)
                                       vm.blink_on ? CLR_RED : lv_color_hex(0x8B0000), 0);
         }
 
-        if (s_widgets.t2_btn_wifi && s_widgets.t2_lbl_btn_wifi) {
-            lv_obj_set_style_bg_color(s_widgets.t2_btn_wifi,
-                                      vm.wifi_active ? lv_color_hex(0x0369A1) : lv_color_hex(0x1F2937), 0);
-            lv_label_set_text(s_widgets.t2_lbl_btn_wifi,
-                              vm.wifi_active ? LV_SYMBOL_WIFI " ON" : LV_SYMBOL_WIFI " WIFI");
-        }
         if (s_widgets.t2_lbl_mode && s_widgets.t2_dd_mode) {
             bool is_bike = (snap->sys.activity_mode == ACTIVITY_MODE_BIKE);
             lv_label_set_text(s_widgets.t2_lbl_mode, is_bike ? "Cycling" : "Hiking");
             lv_obj_set_style_border_color(s_widgets.t2_dd_mode, is_bike ? CLR_ORANGE : CLR_GREEN, 0);
-        }
-        if (s_widgets.t2_btn_ble && s_widgets.t2_lbl_btn_ble) {
-            lv_obj_set_style_bg_color(s_widgets.t2_btn_ble,
-                                      vm.ble_active ? lv_color_hex(0x065F46) : lv_color_hex(0x1F2937), 0);
-            lv_label_set_text(s_widgets.t2_lbl_btn_ble,
-                              vm.ble_active ? LV_SYMBOL_BLUETOOTH " ON" : LV_SYMBOL_BLUETOOTH " BLE");
         }
     }
 }

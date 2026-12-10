@@ -31,6 +31,7 @@
 #include "core/team_beacon.h"
 #include "connectivity/wifi_sync.h"
 #include "connectivity/ble_service.h"
+#include "connectivity/serial_sync.h"
 #include "route_nav.h"
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -241,126 +242,6 @@ static void perform_safe_power_off(uint32_t now) {
     hal_power_shutdown();
 }
 
-static void handle_serial_commands(void) {
-    static char cmd_buf[96];
-    static size_t cmd_len = 0;
-
-    while (Serial.available() > 0) {
-        char c = (char)Serial.read();
-        if (c == '\r') continue;
-        if (c == '\n') {
-            cmd_buf[cmd_len] = '\0';
-            cmd_len = 0;
-            if (cmd_buf[0] == '\0') continue;
-
-            if (strcmp(cmd_buf, "SD_LS") == 0) {
-                Serial.println(F("<<<SD_LS_BEGIN>>>"));
-                if (g_snap.sys.sd_ok) {
-#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-                    bool locked = hal_display_lock(1000);
-#else
-                    bool locked = true;
-#endif
-                    if (locked) {
-                        DIR *dir = opendir("/sdcard/logs");
-                        if (dir) {
-                            struct dirent *ent;
-                            while ((ent = readdir(dir)) != NULL) {
-                                if (ent->d_name[0] == '.') continue;
-                                char full[160];
-                                snprintf(full, sizeof(full), "/sdcard/logs/%s", ent->d_name);
-                                struct stat st;
-                                uint32_t sz = 0, mt = 0;
-                                if (stat(full, &st) == 0) {
-                                    sz = (uint32_t)st.st_size;
-                                    if (st.st_mtime > 0) mt = (uint32_t)st.st_mtime;
-                                }
-                                Serial.printf("%s|%lu|%lu\n", ent->d_name, (unsigned long)sz, (unsigned long)mt);
-                            }
-                            closedir(dir);
-                        }
-#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-                        hal_display_unlock();
-#endif
-                    }
-                }
-                Serial.println(F("<<<SD_LS_END>>>"));
-                Serial.flush();
-            } else if (strncmp(cmd_buf, "SD_GET ", 7) == 0) {
-                char fname[64] = {0};
-                unsigned long req_off = 0, req_len = 0;
-                int parsed = sscanf(cmd_buf + 7, "%63s %lu %lu", fname, &req_off, &req_len);
-                if (parsed < 1 || fname[0] == '\0' || strstr(fname, "..") || strchr(fname, '/') || strchr(fname, '\\')) {
-                    Serial.println(F("<<<SD_GET_ERR INVALID_NAME>>>"));
-                    continue;
-                }
-                char full[160];
-                snprintf(full, sizeof(full), "/sdcard/logs/%s", fname);
-                uint32_t file_size = 0;
-                bool ok = false;
-#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-                if (hal_display_lock(1000)) {
-#endif
-                    struct stat st;
-                    if (stat(full, &st) == 0) {
-                        file_size = (uint32_t)st.st_size;
-                        ok = true;
-                    }
-#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-                    hal_display_unlock();
-                }
-#endif
-                if (!ok) {
-                    Serial.println(F("<<<SD_GET_ERR NOT_FOUND>>>"));
-                    continue;
-                }
-                uint32_t start_off = (parsed >= 2 && req_off < file_size) ? (uint32_t)req_off : 0;
-                uint32_t end_off   = (parsed >= 3 && req_len > 0 && start_off + req_len < file_size)
-                                         ? (uint32_t)(start_off + req_len)
-                                         : file_size;
-                uint32_t send_len  = (start_off < end_off) ? (end_off - start_off) : 0;
-
-                Serial.printf("<<<SD_GET_BEGIN %s %lu %lu>>>\n", fname, (unsigned long)send_len, (unsigned long)file_size);
-                delay(5);
-                uint32_t offset = start_off;
-                uint8_t rbuf[1024];
-                while (offset < end_off) {
-                    size_t want = (end_off - offset > sizeof(rbuf)) ? sizeof(rbuf) : (end_off - offset);
-                    size_t n = 0;
-#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-                    if (hal_display_lock(1000)) {
-#endif
-                        FILE *fp = fopen(full, "rb");
-                        if (fp) {
-                            if (fseek(fp, (long)offset, SEEK_SET) == 0) {
-                                n = fread(rbuf, 1, want, fp);
-                            }
-                            fclose(fp);
-                        }
-#if defined(BOARD_SD_SHARES_DISPLAY_BUS) && BOARD_SD_SHARES_DISPLAY_BUS
-                        hal_display_unlock();
-                    }
-#endif
-                    if (n == 0) break;
-                    size_t pos = 0;
-                    while (pos < n) {
-                        size_t step = (n - pos > 32) ? 32 : (n - pos);
-                        Serial.write(rbuf + pos, step);
-                        pos += step;
-                        delay(2);
-                    }
-                    offset += (uint32_t)n;
-                }
-                delay(10);
-                Serial.println(F("\n<<<SD_GET_END>>>"));
-                Serial.flush();
-            }
-        } else if (cmd_len + 1 < sizeof(cmd_buf)) {
-            cmd_buf[cmd_len++] = c;
-        }
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 //  loop()
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -372,6 +253,8 @@ void loop() {
     static uint32_t screenOffAtMs = 0;
     static bool     wasTouchDown  = false;
     static uint32_t firstTapMs    = 0;
+    static bool     swipeActive   = false;
+    static uint16_t swipeStartY   = 0;
 
     auto set_screen_state = [&](bool turn_on, const char *reason) {
         if (isScreenOn == turn_on) return;
@@ -385,6 +268,8 @@ void loop() {
             }
             wasTouchDown = false;
             firstTapMs   = 0;
+            swipeActive  = false;
+            swipeStartY  = 0;
             hal_display_unlock();
             Serial.printf("[PWR] Man hinh %s (%s)\n", turn_on ? "BAT" : "TAT", reason);
         }
@@ -536,25 +421,58 @@ void loop() {
         }
     }
 
-    // ── 3. Khi màn hình đang tắt: Double-tap màn hình để bật lại ──────────────
+    // ── 3. Khi màn hình đang tắt: Chỉ cho mở bằng cảm ứng khi cầm dọc đúng chiều hoặc để ngửa ──
     if (!isScreenOn && (now - screenOffAtMs >= 600)) {
         static uint32_t last_touch_wake_check = 0;
         if (now - last_touch_wake_check >= 30) {
             last_touch_wake_check = now;
-            if (hal_display_lock(50)) {
+
+            // Cầm dọc đúng chiều (P: -85°..+10°) hoặc để ngửa (P ~ 0°, |R| <= 25°);
+            // Cầm ngược (P > +10°), cầm ngang (|R| > 25°), hoặc úp mặt (|R| > 90°) đều khóa!
+            bool allow_touch_wake = !g_snap.imu.valid ||
+                                    (g_snap.imu.pitch_deg >= -85.0f &&
+                                     g_snap.imu.pitch_deg <=  10.0f &&
+                                     fabsf(g_snap.imu.roll_deg) <= 25.0f);
+
+            if (!allow_touch_wake) {
+                swipeActive  = false;
+                firstTapMs   = 0;
+                wasTouchDown = false;
+            } else if (hal_display_lock(50)) {
                 uint16_t tx = 0, ty = 0;
                 bool touch_down = hal_touch_read(&tx, &ty);
                 hal_display_unlock();
 
-                if (touch_down && !wasTouchDown) {
-                    if (firstTapMs != 0 && (now - firstTapMs) >= 60 && (now - firstTapMs) <= 450) {
-                        firstTapMs = 0;
-                        set_screen_state(true, "Double tap wake");
-                    } else {
-                        firstTapMs = now;
+                // 3a. Vuốt từ vùng dưới (>=65% H) lên vùng trên (<=35% H) để mở màn
+                if (touch_down) {
+                    if (!wasTouchDown) {
+                        swipeActive = (ty >= (uint16_t)(BOARD_DISP_HEIGHT * 65 / 100));
+                        swipeStartY = ty;
+                    } else if (swipeActive &&
+                               ty <= (uint16_t)(BOARD_DISP_HEIGHT * 35 / 100) &&
+                               swipeStartY > ty &&
+                               (swipeStartY - ty) >= (uint16_t)(BOARD_DISP_HEIGHT * 45 / 100)) {
+                        swipeActive = false;
+                        set_screen_state(true, "Swipe up wake");
                     }
+                } else {
+                    swipeActive = false;
                 }
-                if (firstTapMs != 0 && (now - firstTapMs) > 450) {
+
+                // 3b. Double-tap (chỉ khi IMU xác nhận hợp lệ)
+                if (!isScreenOn && g_snap.imu.valid) {
+                    if (touch_down && !wasTouchDown) {
+                        if (firstTapMs != 0 && (now - firstTapMs) >= 60 && (now - firstTapMs) <= 450) {
+                            firstTapMs = 0;
+                            set_screen_state(true, "Double tap wake");
+                        } else {
+                            firstTapMs = now;
+                        }
+                    }
+                    if (firstTapMs != 0 && (now - firstTapMs) > 450) {
+                        firstTapMs = 0;
+                    }
+                } else {
                     firstTapMs = 0;
                 }
                 wasTouchDown = touch_down;
@@ -608,7 +526,7 @@ void loop() {
         }
     }
 
-    // ── 7. Serial debug mỗi 2s ───────────────────────────────────────────────
+    // ── 7. Serial debug mỗi 2s (tạm dừng khi đang truyền file qua Serial) ─────
     if (now - tLastPrint >= SERIAL_PRINT_MS) {
         tLastPrint = now;
         if (printCount++ % I2C_RETRY_EVERY == 0) {
@@ -617,7 +535,9 @@ void loop() {
                 hal_display_unlock();
             }
         }
-        printSerial();
+        if (!serial_sync_is_active()) {
+            printSerial();
+        }
     }
 
     // ── 8. Ghi log thẻ nhớ định kỳ (mỗi 1 giây) ──────────────────────────────
@@ -637,10 +557,11 @@ void loop() {
         }
     }
 
-    // ── 9. On-Demand Connectivity (Wi-Fi Sync, NimBLE & Team Beacon Offline) ─
+    // ── 9. On-Demand Connectivity (Wi-Fi Sync, NimBLE, Team Beacon & USB Serial) ─
     wifi_sync_loop();
     ble_service_loop();
     team_beacon_loop(&g_snap, now);
+    serial_sync_loop();
 
     if (team_beacon_consume_sos_wakeup()) {
         set_screen_state(true, "Team SOS");
@@ -651,9 +572,6 @@ void loop() {
         }
     }
 
-    // ── 10. Serial SD utility commands (SD_LS / SD_GET <file>) ───────────────
-    handle_serial_commands();
-
-    // ── 11. Nhường CPU cho FreeRTOS task khác ────────────────────────────────
+    // ── 10. Nhường CPU cho FreeRTOS task khác ────────────────────────────────
     delay(5);
 }

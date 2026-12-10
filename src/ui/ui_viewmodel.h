@@ -19,6 +19,9 @@ typedef struct {
     char       speed[32];
     char       coords[96];
     char       env[128];
+    char       log_metrics[48];
+    char       log_file[64];
+    lv_color_t log_file_color;
 
     // Tile 0: Navigation & Team Beacon
     char       route_name[32];

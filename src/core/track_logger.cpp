@@ -41,8 +41,11 @@ static float        s_last_heading     = -1.0f;
 static float        s_last_alt         = 0.0f;
 static uint32_t     s_last_sample_time = 0;
 static uint32_t     s_low_speed_start  = 0;
-static float        s_session_distance = 0.0f;
-static double       s_last_lat         = 0.0;
+static float        s_session_distance   = 0.0f;
+static float        s_session_elev_gain  = 0.0f;
+static float        s_gain_ref_alt       = 0.0f;
+static bool         s_gain_ref_valid     = false;
+static double       s_last_lat           = 0.0;
 static double       s_last_lon         = 0.0;
 static uint32_t     s_session_start_ms = 0;
 static uint32_t     s_points_logged    = 0;
@@ -148,9 +151,13 @@ void track_logger_toggle(SensorSnapshot *snap, uint32_t now_ms) {
         s_log_buffer_len   = 0;
         s_points_logged    = 0;
         s_last_flush_time  = now_ms;
-        s_last_heading     = -1.0f;
-        s_session_distance = 0.0f;
-        s_last_lat         = 0.0;
+        s_last_heading      = -1.0f;
+        s_session_distance  = 0.0f;
+        s_session_elev_gain = 0.0f;
+        s_gain_ref_alt      = 0.0f;
+        s_gain_ref_valid    = false;
+        s_filepath[0]       = '\0';
+        s_last_lat          = 0.0;
         s_last_lon         = 0.0;
         s_session_start_ms = now_ms;
         s_kf_inited        = false;
@@ -240,6 +247,20 @@ void track_logger_log(SensorSnapshot *snap, uint32_t now_ms) {
     } else if (snap->gps.altitude_valid) {
         alt     = snap->gps.altitude_m;
         has_ele = true;
+    }
+
+    // Track cumulative elevation gain with 2.0m hysteresis deadband (anti-baro-jitter)
+    // Only accumulate once baro is calibrated (or falling back to GPS alt)
+    if (has_ele && (!snap->baro.valid || snap->baro.calibrated)) {
+        if (!s_gain_ref_valid) {
+            s_gain_ref_alt   = alt;
+            s_gain_ref_valid = true;
+        } else if (alt - s_gain_ref_alt >= 2.0f) {
+            s_session_elev_gain += (alt - s_gain_ref_alt);
+            s_gain_ref_alt = alt;
+        } else if (s_gain_ref_alt - alt >= 2.0f) {
+            s_gain_ref_alt = alt;
+        }
     }
 
     bool gps_quality_ok = (snap->gps.hdop > 0.0f && snap->gps.hdop <= 2.5f && snap->gps.satellites >= 5);
@@ -434,4 +455,17 @@ void track_logger_get_stats(uint32_t *points_logged, size_t *buffer_usage) {
 void track_logger_get_summary(float *distance_m, uint32_t *duration_s, uint32_t now_ms) {
     if (distance_m) *distance_m = s_session_distance;
     if (duration_s) *duration_s = s_session_start_ms > 0 ? (now_ms - s_session_start_ms) / 1000 : 0;
+}
+
+void track_logger_get_live_metrics(float *distance_m, float *elev_gain_m,
+                                   uint32_t *points_logged, size_t *buffer_usage,
+                                   const char **out_filename) {
+    if (distance_m)    *distance_m    = s_session_distance;
+    if (elev_gain_m)   *elev_gain_m   = s_session_elev_gain;
+    if (points_logged) *points_logged = s_points_logged;
+    if (buffer_usage)  *buffer_usage  = s_log_buffer_len;
+    if (out_filename) {
+        const char *slash = strrchr(s_filepath, '/');
+        *out_filename = (s_filepath[0] != '\0') ? (slash ? slash + 1 : s_filepath) : "";
+    }
 }

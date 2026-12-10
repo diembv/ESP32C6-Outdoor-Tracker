@@ -142,11 +142,12 @@ static void build_tile0_nav(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_coo
 static void build_tile1_sensors(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_coord_t gap)
 {
     const UiThemeFonts *f = ui_theme_fonts();
+    const lv_font_t *val_font = (SCREEN_W >= 360) ? f->md : f->sm;
     ui_theme_style_tile(tile);
     lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_hor(tile, pad, 0);
     lv_obj_set_style_pad_ver(tile, pad, 0);
-    lv_obj_set_style_pad_row(tile, gap + 2, 0);
+    lv_obj_set_style_pad_row(tile, gap, 0);
 
     // Header
     const lv_font_t *hdr_font = (SCREEN_W >= 320) ? f->md : f->sm;
@@ -158,26 +159,120 @@ static void build_tile1_sensors(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv
 
     ui_theme_make_divider(tile);
 
-    // Speed
-    lv_obj_t *spd_box = make_flex_col(tile, 4);
+    // Speed (compact center display)
+    lv_obj_t *spd_box = make_flex_col(tile, 0);
     lv_obj_set_flex_align(spd_box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ui_theme_make_key_label(spd_box, "Speed");
-    w->t1_lbl_speed = ui_theme_make_val_label(spd_box, "0.0 km/h", CLR_WHITE, f->xl);
+    w->t1_lbl_speed = ui_theme_make_val_label(spd_box, "0.0 km/h", CLR_WHITE, (SCREEN_W >= 360) ? f->xl : f->lg);
     lv_obj_set_style_text_align(w->t1_lbl_speed, LV_TEXT_ALIGN_CENTER, 0);
 
     ui_theme_make_divider(tile);
 
     // GPS Position & Alt
-    lv_obj_t *pos_box = make_flex_col(tile, 4);
+    lv_obj_t *pos_box = make_flex_col(tile, 2);
     ui_theme_make_key_label(pos_box, "GPS Position & Alt");
-    w->t1_lbl_coords = ui_theme_make_val_label(pos_box, "--.------ N\n--.------ E\nAlt: -- m (GPS)", CLR_YELLOW, f->md);
+    w->t1_lbl_coords = ui_theme_make_val_label(pos_box, "--.------ N\n--.------ E\nAlt: -- m (GPS)", CLR_YELLOW, val_font);
 
     ui_theme_make_divider(tile);
 
     // Environment & IMU
-    lv_obj_t *env_box = make_flex_col(tile, 4);
+    lv_obj_t *env_box = make_flex_col(tile, 2);
     ui_theme_make_key_label(env_box, "Environment & IMU");
-    w->t1_lbl_env = ui_theme_make_val_label(env_box, "-- C\n-- hPa  |  Baro: -- m\nP: --  |  R: --", CLR_ENVGREEN, f->md);
+    w->t1_lbl_env = ui_theme_make_val_label(env_box, "-- C\n-- hPa  |  Baro: -- m\nP: --  |  R: --", CLR_ENVGREEN, val_font);
+
+    ui_theme_make_divider(tile);
+
+    // Log Live Metrics (Dist & Elevation Gain) + Log File Details
+    lv_obj_t *log_box = make_flex_col(tile, 2);
+    w->t1_lbl_log_metrics = ui_theme_make_val_label(log_box, "Dist: 0.00 km | Gain: +0m", CLR_ACCENT, f->sm);
+    w->t1_lbl_log_file    = ui_theme_make_val_label(log_box, "SD Checking...", CLR_DIMTEXT, f->xs);
+    lv_obj_set_width(w->t1_lbl_log_file, lv_pct(100));
+    lv_label_set_long_mode(w->t1_lbl_log_file, LV_LABEL_LONG_DOT);
+
+    // Flexible spacer before bottom action controls
+    lv_obj_t *spacer = lv_obj_create(tile);
+    lv_obj_set_size(spacer, lv_pct(100), 1);
+    lv_obj_set_flex_grow(spacer, 1);
+    lv_obj_set_style_bg_opa(spacer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(spacer, 0, 0);
+    lv_obj_clear_flag(spacer, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Bottom Controls: Left=[Mode + CAL stacked], Right=[START/STOP tall = 2 left buttons + gap]
+    const lv_coord_t left_btn_h = (SCREEN_H >= 480) ? 44 : 40;
+    const lv_coord_t left_gap   = 6;
+    const lv_coord_t right_h    = left_btn_h * 2 + left_gap;
+
+    lv_obj_t *ctrl_row = make_flex_row(tile, LV_FLEX_ALIGN_SPACE_BETWEEN, 8);
+    lv_obj_clear_flag(ctrl_row, LV_OBJ_FLAG_SCROLL_CHAIN);
+
+    // Left Column: [Mode] over [CAL]
+    lv_obj_t *left_col = lv_obj_create(ctrl_row);
+    lv_obj_set_height(left_col, right_h);
+    lv_obj_set_flex_grow(left_col, 1);
+    lv_obj_set_style_bg_opa(left_col, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(left_col, 0, 0);
+    lv_obj_set_style_pad_all(left_col, 0, 0);
+    lv_obj_set_style_pad_row(left_col, left_gap, 0);
+    lv_obj_set_flex_flow(left_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(left_col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(left_col, LV_OBJ_FLAG_SCROLL_CHAIN);
+    ui_theme_strip_scrollbar(left_col);
+
+    bool is_bike = (g_snap.sys.activity_mode == ACTIVITY_MODE_BIKE);
+    w->t2_dd_mode = lv_btn_create(left_col);
+    lv_obj_set_size(w->t2_dd_mode, lv_pct(100), left_btn_h);
+    lv_obj_set_ext_click_area(w->t2_dd_mode, 4);
+    lv_obj_clear_flag(w->t2_dd_mode, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_set_style_bg_color(w->t2_dd_mode, lv_color_hex(0x1E293B), 0);
+    lv_obj_set_style_bg_color(w->t2_dd_mode, lv_color_hex(0x334155), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(w->t2_dd_mode, is_bike ? CLR_ORANGE : CLR_GREEN, 0);
+    lv_obj_set_style_border_width(w->t2_dd_mode, 1, 0);
+    lv_obj_set_style_radius(w->t2_dd_mode, 8, 0);
+    lv_obj_add_event_cb(w->t2_dd_mode, ui_vm_btn_mode_cb, LV_EVENT_CLICKED, w);
+
+    w->t2_lbl_mode = lv_label_create(w->t2_dd_mode);
+    lv_label_set_text(w->t2_lbl_mode, is_bike ? "Cycling" : "Hiking");
+    lv_obj_set_style_text_font(w->t2_lbl_mode, f->sm, 0);
+    lv_obj_set_style_text_color(w->t2_lbl_mode, CLR_WHITE, 0);
+    lv_obj_clear_flag(w->t2_lbl_mode, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(w->t2_lbl_mode);
+
+    w->t2_btn_calib = lv_btn_create(left_col);
+    lv_obj_set_size(w->t2_btn_calib, lv_pct(100), left_btn_h);
+    lv_obj_set_ext_click_area(w->t2_btn_calib, 4);
+    lv_obj_clear_flag(w->t2_btn_calib, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_set_style_bg_color(w->t2_btn_calib, lv_color_hex(0x1F2937), 0);
+    lv_obj_set_style_bg_color(w->t2_btn_calib, lv_color_hex(0x374151), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(w->t2_btn_calib, CLR_ACCENT, 0);
+    lv_obj_set_style_border_width(w->t2_btn_calib, 1, 0);
+    lv_obj_set_style_radius(w->t2_btn_calib, 8, 0);
+    lv_obj_add_event_cb(w->t2_btn_calib, ui_vm_btn_calib_cb, LV_EVENT_CLICKED, w);
+
+    lv_obj_t *lbl_calib = lv_label_create(w->t2_btn_calib);
+    lv_label_set_text(lbl_calib, LV_SYMBOL_REFRESH " CAL");
+    lv_obj_set_style_text_font(lbl_calib, f->sm, 0);
+    lv_obj_set_style_text_color(lbl_calib, CLR_ACCENT, 0);
+    lv_obj_clear_flag(lbl_calib, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(lbl_calib);
+
+    // Right Column: Tall [START / STOP] button matching height of both left buttons
+    w->t2_btn_log = lv_btn_create(ctrl_row);
+    lv_obj_set_height(w->t2_btn_log, right_h);
+    lv_obj_set_flex_grow(w->t2_btn_log, 1);
+    lv_obj_clear_flag(w->t2_btn_log, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_set_ext_click_area(w->t2_btn_log, 6);
+    lv_obj_set_style_bg_color(w->t2_btn_log, lv_color_hex(0x2A3B4C), 0);
+    lv_obj_set_style_bg_color(w->t2_btn_log, lv_color_hex(0x007ACC), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(w->t2_btn_log, CLR_ACCENT, 0);
+    lv_obj_set_style_border_width(w->t2_btn_log, 1, 0);
+    lv_obj_set_style_radius(w->t2_btn_log, 10, 0);
+    lv_obj_add_event_cb(w->t2_btn_log, ui_vm_btn_log_cb, LV_EVENT_CLICKED, w);
+
+    w->t2_lbl_btn_log = lv_label_create(w->t2_btn_log);
+    lv_label_set_text(w->t2_lbl_btn_log, "START\nLOG");
+    lv_obj_set_style_text_align(w->t2_lbl_btn_log, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(w->t2_lbl_btn_log, f->md, 0);
+    lv_obj_clear_flag(w->t2_lbl_btn_log, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(w->t2_lbl_btn_log);
 }
 
 static void build_tile2_system(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_coord_t gap)
@@ -238,30 +333,11 @@ static void build_tile2_system(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_
     lv_obj_set_style_border_width(spacer, 0, 0);
     lv_obj_clear_flag(spacer, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Utility Row: [CALIB] + [WIFI] + [BLE] (equal width, easy tap)
-    lv_obj_t *util_row = make_flex_row(tile, LV_FLEX_ALIGN_SPACE_BETWEEN, 6);
-
-    w->t2_btn_calib = lv_btn_create(util_row);
-    lv_obj_set_height(w->t2_btn_calib, 42);
-    lv_obj_set_flex_grow(w->t2_btn_calib, 1);
-    lv_obj_set_ext_click_area(w->t2_btn_calib, 4);
-    lv_obj_clear_flag(w->t2_btn_calib, LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_set_style_bg_color(w->t2_btn_calib, lv_color_hex(0x1F2937), 0);
-    lv_obj_set_style_bg_color(w->t2_btn_calib, lv_color_hex(0x374151), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(w->t2_btn_calib, CLR_ACCENT, 0);
-    lv_obj_set_style_border_width(w->t2_btn_calib, 1, 0);
-    lv_obj_set_style_radius(w->t2_btn_calib, 8, 0);
-    lv_obj_add_event_cb(w->t2_btn_calib, ui_vm_btn_calib_cb, LV_EVENT_CLICKED, w);
-
-    lv_obj_t *lbl_calib = lv_label_create(w->t2_btn_calib);
-    lv_label_set_text(lbl_calib, LV_SYMBOL_REFRESH " CAL");
-    lv_obj_set_style_text_font(lbl_calib, f->xs, 0);
-    lv_obj_set_style_text_color(lbl_calib, CLR_ACCENT, 0);
-    lv_obj_clear_flag(lbl_calib, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_center(lbl_calib);
+    // Connectivity Row: [WIFI] + [BLE]
+    lv_obj_t *util_row = make_flex_row(tile, LV_FLEX_ALIGN_SPACE_BETWEEN, 8);
 
     w->t2_btn_wifi = lv_btn_create(util_row);
-    lv_obj_set_height(w->t2_btn_wifi, 42);
+    lv_obj_set_height(w->t2_btn_wifi, 44);
     lv_obj_set_flex_grow(w->t2_btn_wifi, 1);
     lv_obj_set_ext_click_area(w->t2_btn_wifi, 4);
     lv_obj_clear_flag(w->t2_btn_wifi, LV_OBJ_FLAG_SCROLL_CHAIN);
@@ -273,13 +349,13 @@ static void build_tile2_system(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_
 
     w->t2_lbl_btn_wifi = lv_label_create(w->t2_btn_wifi);
     lv_label_set_text(w->t2_lbl_btn_wifi, LV_SYMBOL_WIFI " WIFI");
-    lv_obj_set_style_text_font(w->t2_lbl_btn_wifi, f->xs, 0);
+    lv_obj_set_style_text_font(w->t2_lbl_btn_wifi, f->sm, 0);
     lv_obj_set_style_text_color(w->t2_lbl_btn_wifi, CLR_WHITE, 0);
     lv_obj_clear_flag(w->t2_lbl_btn_wifi, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(w->t2_lbl_btn_wifi);
 
     w->t2_btn_ble = lv_btn_create(util_row);
-    lv_obj_set_height(w->t2_btn_ble, 42);
+    lv_obj_set_height(w->t2_btn_ble, 44);
     lv_obj_set_flex_grow(w->t2_btn_ble, 1);
     lv_obj_set_ext_click_area(w->t2_btn_ble, 4);
     lv_obj_clear_flag(w->t2_btn_ble, LV_OBJ_FLAG_SCROLL_CHAIN);
@@ -291,38 +367,14 @@ static void build_tile2_system(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_
 
     w->t2_lbl_btn_ble = lv_label_create(w->t2_btn_ble);
     lv_label_set_text(w->t2_lbl_btn_ble, LV_SYMBOL_BLUETOOTH " BLE");
-    lv_obj_set_style_text_font(w->t2_lbl_btn_ble, f->xs, 0);
+    lv_obj_set_style_text_font(w->t2_lbl_btn_ble, f->sm, 0);
     lv_obj_set_style_text_color(w->t2_lbl_btn_ble, CLR_WHITE, 0);
     lv_obj_clear_flag(w->t2_lbl_btn_ble, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(w->t2_lbl_btn_ble);
 
-    // Mode & Power Row: [One-tap Hiking/Cycling Toggle] + [PWR OFF]
-    lv_obj_t *mid_row = make_flex_row(tile, LV_FLEX_ALIGN_SPACE_BETWEEN, 8);
-    lv_obj_clear_flag(mid_row, LV_OBJ_FLAG_SCROLL_CHAIN);
-
-    bool is_bike = (g_snap.sys.activity_mode == ACTIVITY_MODE_BIKE);
-    w->t2_dd_mode = lv_btn_create(mid_row);
-    lv_obj_set_height(w->t2_dd_mode, 40);
-    lv_obj_set_flex_grow(w->t2_dd_mode, 1);
-    lv_obj_set_ext_click_area(w->t2_dd_mode, 4);
-    lv_obj_clear_flag(w->t2_dd_mode, LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_set_style_bg_color(w->t2_dd_mode, lv_color_hex(0x1E293B), 0);
-    lv_obj_set_style_bg_color(w->t2_dd_mode, lv_color_hex(0x334155), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(w->t2_dd_mode, is_bike ? CLR_ORANGE : CLR_GREEN, 0);
-    lv_obj_set_style_border_width(w->t2_dd_mode, 1, 0);
-    lv_obj_set_style_radius(w->t2_dd_mode, 8, 0);
-    lv_obj_add_event_cb(w->t2_dd_mode, ui_vm_btn_mode_cb, LV_EVENT_CLICKED, w);
-
-    w->t2_lbl_mode = lv_label_create(w->t2_dd_mode);
-    lv_label_set_text(w->t2_lbl_mode, is_bike ? "Cycling" : "Hiking");
-    lv_obj_set_style_text_font(w->t2_lbl_mode, f->sm, 0);
-    lv_obj_set_style_text_color(w->t2_lbl_mode, CLR_WHITE, 0);
-    lv_obj_clear_flag(w->t2_lbl_mode, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_center(w->t2_lbl_mode);
-
-    w->t2_btn_power = lv_btn_create(mid_row);
-    lv_obj_set_height(w->t2_btn_power, 38);
-    lv_obj_set_flex_grow(w->t2_btn_power, 1);
+    // Bottom Full-Width Power Off Button
+    w->t2_btn_power = lv_btn_create(tile);
+    lv_obj_set_size(w->t2_btn_power, lv_pct(100), (btn_h < 46) ? 46 : btn_h);
     lv_obj_clear_flag(w->t2_btn_power, LV_OBJ_FLAG_SCROLL_CHAIN);
     lv_obj_set_style_bg_color(w->t2_btn_power, lv_color_hex(0x450A0A), 0);
     lv_obj_set_style_border_color(w->t2_btn_power, CLR_RED, 0);
@@ -331,27 +383,11 @@ static void build_tile2_system(lv_obj_t *tile, UiWidgets *w, lv_coord_t pad, lv_
     lv_obj_add_event_cb(w->t2_btn_power, ui_vm_btn_power_cb, LV_EVENT_CLICKED, w);
 
     lv_obj_t *lbl_pwr = lv_label_create(w->t2_btn_power);
-    lv_label_set_text(lbl_pwr, LV_SYMBOL_POWER " PWR OFF");
-    lv_obj_set_style_text_font(lbl_pwr, f->xs, 0);
+    lv_label_set_text(lbl_pwr, LV_SYMBOL_POWER " POWER OFF");
+    lv_obj_set_style_text_font(lbl_pwr, f->sm, 0);
     lv_obj_set_style_text_color(lbl_pwr, CLR_RED, 0);
     lv_obj_clear_flag(lbl_pwr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(lbl_pwr);
-
-    // Bottom Full-Width Large Button: [START LOG / STOP (REC)] (54px tall, effortless tap)
-    w->t2_btn_log = lv_btn_create(tile);
-    lv_obj_set_size(w->t2_btn_log, lv_pct(100), (btn_h < 54) ? 54 : btn_h);
-    lv_obj_clear_flag(w->t2_btn_log, LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_set_ext_click_area(w->t2_btn_log, 12);
-    lv_obj_set_style_bg_color(w->t2_btn_log, lv_color_hex(0x2A3B4C), 0);
-    lv_obj_set_style_bg_color(w->t2_btn_log, lv_color_hex(0x007ACC), LV_STATE_PRESSED);
-    lv_obj_set_style_radius(w->t2_btn_log, 10, 0);
-    lv_obj_add_event_cb(w->t2_btn_log, ui_vm_btn_log_cb, LV_EVENT_CLICKED, w);
-
-    w->t2_lbl_btn_log = lv_label_create(w->t2_btn_log);
-    lv_label_set_text(w->t2_lbl_btn_log, "START LOG");
-    lv_obj_set_style_text_font(w->t2_lbl_btn_log, f->md, 0);
-    lv_obj_clear_flag(w->t2_lbl_btn_log, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_center(w->t2_lbl_btn_log);
 }
 
 void ui_layout_build_portrait(lv_obj_t *scr, UiWidgets *w)

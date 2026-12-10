@@ -31,6 +31,8 @@ typedef struct {
     lv_obj_t *t1_lbl_speed;
     lv_obj_t *t1_lbl_coords;
     lv_obj_t *t1_lbl_env;
+    lv_obj_t *t1_lbl_log_metrics;
+    lv_obj_t *t1_lbl_log_file;
 
     // ── Tile 2: System & Controls ─────────────────────────────────────────────
     lv_obj_t *t2_dot_gps;

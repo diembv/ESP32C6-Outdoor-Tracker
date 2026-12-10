@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import * as maplibregl from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { fetchTileNetworkOrCache } from '../core/offline_tiles';
 import type { GpxPoint, ParsedRoute, RouteWaypoint } from '../core/rdp_compiler';
 import type { DeviceStatus, TeamPeer } from '../core/device_client';
@@ -10,6 +11,7 @@ let protocolRegistered = false;
 function ensureOfflineProtocol() {
   if (protocolRegistered) return;
   protocolRegistered = true;
+  maplibregl.setWorkerUrl(maplibreWorkerUrl);
   maplibregl.addProtocol('idb-topo', async (params: { url: string }) => {
     // params.url = "idb-topo://13/6502/3612.png"
     const key = params.url.replace(/^idb-topo:\/\//, '').replace(/\.png$/i, '');
@@ -49,9 +51,14 @@ export function TopoMapView({
 }: TopoMapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const mapLoadedRef = useRef(false);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const pickModeRef = useRef(pickWaypointMode);
   pickModeRef.current = pickWaypointMode;
+
+  const [is3d, setIs3d] = useState(false);
+  const [exaggeration, setExaggeration] = useState(1.35);
+  const [basemap, setBasemap] = useState<'topo' | 'satellite' | 'hybrid'>('topo');
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -59,6 +66,7 @@ export function TopoMapView({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
+      maxPitch: 85,
       style: {
         version: 8,
         sources: {
@@ -68,6 +76,29 @@ export function TopoMapView({
             tileSize: 256,
             maxzoom: 17,
             attribution: '&copy; OpenTopoMap (CC-BY-SA) &bull; OpenStreetMap',
+          },
+          'esri-sat': {
+            type: 'raster',
+            tiles: [
+              'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            ],
+            tileSize: 256,
+            maxzoom: 18,
+            attribution: '&copy; Esri World Imagery',
+          },
+          'terrain-dem': {
+            type: 'raster-dem',
+            tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+            tileSize: 256,
+            encoding: 'terrarium',
+            maxzoom: 14,
+          },
+          'hillshade-dem': {
+            type: 'raster-dem',
+            tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+            tileSize: 256,
+            encoding: 'terrarium',
+            maxzoom: 14,
           },
           'route-src': {
             type: 'geojson',
@@ -80,12 +111,35 @@ export function TopoMapView({
         },
         layers: [
           {
+            id: 'satellite-layer',
+            type: 'raster',
+            source: 'esri-sat',
+            layout: { visibility: 'none' },
+            paint: {
+              'raster-brightness-max': 0.95,
+              'raster-contrast': 0.08,
+            },
+          },
+          {
             id: 'opentopo-layer',
             type: 'raster',
             source: 'opentopo',
             paint: {
               'raster-brightness-max': 0.88,
               'raster-contrast': 0.12,
+              'raster-opacity': 1,
+            },
+          },
+          {
+            id: 'terrain-hillshade',
+            type: 'hillshade',
+            source: 'hillshade-dem',
+            layout: { visibility: 'none' },
+            paint: {
+              'hillshade-exaggeration': 0.42,
+              'hillshade-shadow-color': '#0b1320',
+              'hillshade-highlight-color': '#fff7e6',
+              'hillshade-accent-color': '#1e293b',
             },
           },
           {
@@ -103,14 +157,25 @@ export function TopoMapView({
             paint: { 'line-color': '#38bdf8', 'line-width': 3.5 },
           },
           {
+            id: 'replay-casing',
+            type: 'line',
+            source: 'replay-src',
+            layout: { 'line-cap': 'round', 'line-join': 'round' },
+            paint: {
+              'line-color': '#081018',
+              'line-width': 6.5,
+              'line-opacity': 0.85,
+            },
+          },
+          {
             id: 'replay-lines',
             type: 'line',
             source: 'replay-src',
             layout: { 'line-cap': 'round', 'line-join': 'round' },
             paint: {
               'line-color': ['get', 'color'],
-              'line-width': 3,
-              'line-opacity': 0.9,
+              'line-width': 3.8,
+              'line-opacity': 0.95,
             },
           },
         ],
@@ -119,7 +184,10 @@ export function TopoMapView({
       zoom: 13.4,
     });
 
-    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
+    map.addControl(
+      new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }),
+      'bottom-right'
+    );
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: 'metric' }), 'bottom-left');
 
     map.on('click', (ev: maplibregl.MapMouseEvent) => {
@@ -128,8 +196,13 @@ export function TopoMapView({
       }
     });
 
+    map.on('load', () => {
+      mapLoadedRef.current = true;
+    });
+
     mapRef.current = map;
     return () => {
+      mapLoadedRef.current = false;
       map.remove();
       mapRef.current = null;
     };
@@ -177,11 +250,16 @@ export function TopoMapView({
       }
     };
 
-    if (map.isStyleLoaded()) applyRoute();
-    else map.once('load', applyRoute);
+    if (mapLoadedRef.current) {
+      applyRoute();
+    } else {
+      if (map.getSource('route-src')) applyRoute();
+      map.once('load', applyRoute);
+    }
   }, [route]);
 
   // Update Multi-Track Replay polylines
+  const lastReplayKey = useRef<string>('');
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -203,15 +281,131 @@ export function TopoMapView({
 
       src.setData({ type: 'FeatureCollection', features });
 
-      if (features.length > 0 && !route) {
-        const first = replayTracks[0].samples[0];
-        map.flyTo({ center: [first.lon, first.lat], zoom: 13.8, duration: 600 });
+      const replayKey = replayTracks.map((t) => `${t.name}:${t.samples.length}`).join('|');
+      if (features.length > 0 && lastReplayKey.current !== replayKey) {
+        lastReplayKey.current = replayKey;
+        let minLon = Infinity;
+        let maxLon = -Infinity;
+        let minLat = Infinity;
+        let maxLat = -Infinity;
+        for (const t of replayTracks) {
+          for (const s of t.samples) {
+            if (s.lon < minLon) minLon = s.lon;
+            if (s.lon > maxLon) maxLon = s.lon;
+            if (s.lat < minLat) minLat = s.lat;
+            if (s.lat > maxLat) maxLat = s.lat;
+          }
+        }
+        if (Number.isFinite(minLon) && Number.isFinite(minLat)) {
+          if (maxLon - minLon < 0.0005 && maxLat - minLat < 0.0005) {
+            map.flyTo({ center: [minLon, minLat], zoom: 14.5, duration: 600 });
+          } else {
+            map.fitBounds(
+              [
+                [minLon, minLat],
+                [maxLon, maxLat],
+              ],
+              { padding: 48, duration: 750, maxZoom: 15.5 }
+            );
+          }
+        }
+      } else if (features.length === 0) {
+        lastReplayKey.current = '';
       }
     };
 
-    if (map.isStyleLoaded()) applyReplay();
-    else map.once('load', applyReplay);
+    if (mapLoadedRef.current) {
+      applyReplay();
+    } else {
+      if (map.getSource('replay-src')) applyReplay();
+      map.once('load', applyReplay);
+    }
   }, [replayTracks]);
+
+  // Toggle 3D Terrain, Sky & Camera Pitch
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const apply3d = () => {
+      if (!map.getSource('terrain-dem')) return;
+      if (is3d) {
+        map.setTerrain({ source: 'terrain-dem', exaggeration });
+        try {
+          map.setSky({
+            'sky-color': '#1e3a5f',
+            'horizon-color': '#87b5d6',
+            'fog-color': '#9fb6c7',
+            'sky-horizon-blend': 0.6,
+            'horizon-fog-blend': 0.5,
+            'fog-ground-blend': 0.25,
+          });
+        } catch {
+          // Ignore if sky spec unsupported
+        }
+        if (map.getLayer('terrain-hillshade')) {
+          map.setLayoutProperty('terrain-hillshade', 'visibility', 'visible');
+        }
+        if (map.getPitch() < 35) {
+          map.easeTo({
+            pitch: 60,
+            bearing: map.getBearing() === 0 ? -25 : map.getBearing(),
+            duration: 650,
+          });
+        }
+      } else {
+        map.setTerrain(null);
+        if (map.getLayer('terrain-hillshade')) {
+          map.setLayoutProperty(
+            'terrain-hillshade',
+            'visibility',
+            basemap === 'satellite' ? 'visible' : 'none'
+          );
+        }
+        if (map.getPitch() > 0 || map.getBearing() !== 0) {
+          map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
+        }
+      }
+    };
+
+    if (mapLoadedRef.current) apply3d();
+    else map.once('load', apply3d);
+  }, [is3d, exaggeration]);
+
+  // Switch Basemap (Topo / Satellite / Hybrid)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const applyBasemap = () => {
+      if (!map.getLayer('opentopo-layer') || !map.getLayer('satellite-layer')) return;
+      if (basemap === 'topo') {
+        map.setLayoutProperty('opentopo-layer', 'visibility', 'visible');
+        map.setPaintProperty('opentopo-layer', 'raster-opacity', 1);
+        map.setLayoutProperty('satellite-layer', 'visibility', 'none');
+        if (map.getLayer('terrain-hillshade')) {
+          map.setLayoutProperty('terrain-hillshade', 'visibility', is3d ? 'visible' : 'none');
+        }
+      } else if (basemap === 'satellite') {
+        map.setLayoutProperty('satellite-layer', 'visibility', 'visible');
+        map.setLayoutProperty('opentopo-layer', 'visibility', 'none');
+        if (map.getLayer('terrain-hillshade')) {
+          map.setLayoutProperty('terrain-hillshade', 'visibility', 'visible');
+        }
+      } else {
+        // Hybrid: Esri Satellite + translucent OpenTopoMap contours & peaks
+        map.setLayoutProperty('satellite-layer', 'visibility', 'visible');
+        map.setLayoutProperty('opentopo-layer', 'visibility', 'visible');
+        map.setPaintProperty('opentopo-layer', 'raster-opacity', 0.42);
+        if (map.getLayer('terrain-hillshade')) {
+          map.setLayoutProperty('terrain-hillshade', 'visibility', is3d ? 'visible' : 'none');
+        }
+      }
+    };
+
+    if (mapLoadedRef.current) applyBasemap();
+    else map.once('load', applyBasemap);
+  }, [basemap, is3d]);
 
   // Render Dynamic HTML Markers (Self, Peers, Waypoints, Hover Scrub, Replay Heads)
   useEffect(() => {
@@ -321,6 +515,63 @@ export function TopoMapView({
             <span class="hud-label">Battery</span>
             <span class="hud-val">{status ? `${status.bat_pct}% (${status.bat_v.toFixed(2)}V)` : '--'}</span>
           </div>
+        </div>
+
+        <div class="map-view-controls">
+          <div class="hud-seg-group" title="Toggle 3D Mountain Terrain (Right-drag or Ctrl+drag to tilt & orbit)">
+            <button
+              id="btn-map-2d"
+              class={`hud-seg-btn ${!is3d ? 'active' : ''}`}
+              onClick={() => setIs3d(false)}
+            >
+              2D
+            </button>
+            <button
+              id="btn-map-3d"
+              class={`hud-seg-btn ${is3d ? 'active-3d' : ''}`}
+              onClick={() => setIs3d(true)}
+            >
+              3D
+            </button>
+          </div>
+
+          <div class="hud-seg-group" title="Switch Map Layer">
+            <button
+              id="btn-layer-topo"
+              class={`hud-seg-btn ${basemap === 'topo' ? 'active' : ''}`}
+              onClick={() => setBasemap('topo')}
+            >
+              Topo
+            </button>
+            <button
+              id="btn-layer-sat"
+              class={`hud-seg-btn ${basemap === 'satellite' ? 'active' : ''}`}
+              onClick={() => setBasemap('satellite')}
+            >
+              Sat
+            </button>
+            <button
+              id="btn-layer-hybrid"
+              class={`hud-seg-btn ${basemap === 'hybrid' ? 'active' : ''}`}
+              onClick={() => setBasemap('hybrid')}
+            >
+              Hybrid
+            </button>
+          </div>
+
+          {is3d && (
+            <div class="hud-seg-group" title="3D Terrain Vertical Exaggeration">
+              {[1.0, 1.35, 1.8].map((ex) => (
+                <button
+                  key={ex}
+                  class={`hud-seg-btn ${exaggeration === ex ? 'active-3d' : ''}`}
+                  onClick={() => setExaggeration(ex)}
+                >
+                  {ex}x
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

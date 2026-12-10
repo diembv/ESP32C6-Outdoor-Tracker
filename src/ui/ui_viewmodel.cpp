@@ -243,17 +243,42 @@ void ui_vm_format(const SensorSnapshot *snap, UiViewModel *vm)
              (long)vInt, (long)abs(vDec), (int)snap->sys.battery_pct);
 
     if (snap->sys.sd_present && snap->sys.sd_ok) {
+        float dist_m = 0.0f, gain_m = 0.0f;
+        uint32_t pts = 0;
+        size_t buf_usage = 0;
+        const char *fname = "";
+        track_logger_get_live_metrics(&dist_m, &gain_m, &pts, &buf_usage, &fname);
+
         if (snap->sys.is_logging_active) {
-            uint32_t pts = 0;
-            size_t buf_usage = 0;
-            track_logger_get_stats(&pts, &buf_usage);
             snprintf(vm->sd_status, sizeof(vm->sd_status), "REC: %lu pts | RAM: %u/1024B",
                      (unsigned long)pts, (unsigned int)buf_usage);
             vm->sd_color = vm->blink_on ? CLR_YELLOW : CLR_GREEN;
+
+            snprintf(vm->log_metrics, sizeof(vm->log_metrics), "Dist: %.2f km | Gain: +%dm",
+                     dist_m / 1000.0f, (int)gain_m);
+            if (fname && fname[0] != '\0') {
+                snprintf(vm->log_file, sizeof(vm->log_file), "%.24s (%lu pts)",
+                         fname, (unsigned long)pts);
+            } else {
+                snprintf(vm->log_file, sizeof(vm->log_file), "Standby: waiting GPS time...");
+            }
+            vm->log_file_color = vm->blink_on ? CLR_YELLOW : CLR_GREEN;
         } else {
             snprintf(vm->sd_status, sizeof(vm->sd_status), "OK (%lu MB free)",
                      (unsigned long)snap->sys.sd_free_mb);
             vm->sd_color = CLR_GREEN;
+
+            snprintf(vm->log_metrics, sizeof(vm->log_metrics), "Dist: %.2f km | Gain: +%dm",
+                     dist_m / 1000.0f, (int)gain_m);
+            if (fname && fname[0] != '\0') {
+                snprintf(vm->log_file, sizeof(vm->log_file), "Last: %.22s (%lu)",
+                         fname, (unsigned long)pts);
+                vm->log_file_color = CLR_DIMTEXT;
+            } else {
+                snprintf(vm->log_file, sizeof(vm->log_file), "SD OK (%lu MB) | Ready",
+                         (unsigned long)snap->sys.sd_free_mb);
+                vm->log_file_color = CLR_DIMTEXT;
+            }
         }
     } else {
         if (snap->sys.sd_free_mb > 0) {
@@ -263,6 +288,9 @@ void ui_vm_format(const SensorSnapshot *snap, UiViewModel *vm)
             snprintf(vm->sd_status, sizeof(vm->sd_status), "No SD card");
         }
         vm->sd_color = CLR_RED;
+        snprintf(vm->log_metrics, sizeof(vm->log_metrics), "Dist: -- km | Gain: --m");
+        snprintf(vm->log_file, sizeof(vm->log_file), "%s", vm->sd_status);
+        vm->log_file_color = CLR_RED;
     }
 }
 
@@ -722,6 +750,18 @@ void ui_vm_btn_calib_cb(lv_event_t *e)
     }
 }
 
+static void log_confirm_cb(lv_event_t *e)
+{
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    const char *txt = lv_msgbox_get_active_btn_text(mbox);
+    bool confirmed = (txt && (strcmp(txt, "START") == 0 || strcmp(txt, "STOP") == 0));
+    lv_msgbox_close(mbox);
+    if (confirmed) {
+        // Defer SD card open/flush/close to main loop (never block LVGL task / SPI2)
+        hal_power_request_log_toggle();
+    }
+}
+
 void ui_vm_btn_log_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
@@ -734,8 +774,18 @@ void ui_vm_btn_log_cb(lv_event_t *e)
         return;
     }
 
-    // Defer SD card open/flush/close to main loop (never block LVGL task / SPI2)
-    hal_power_request_log_toggle();
+    if (g_snap.sys.is_logging_active) {
+        static const char *btns_stop[] = {"STOP", "CANCEL", ""};
+        make_styled_mbox("STOP LOGGING?",
+                         "Stop & save current\nactivity to MicroSD?",
+                         btns_stop, log_confirm_cb);
+    } else {
+        static const char *btns_start[] = {"START", "CANCEL", ""};
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Start new %s log\non MicroSD card?",
+                 (g_snap.sys.activity_mode == ACTIVITY_MODE_BIKE) ? "Cycling" : "Hiking");
+        make_styled_mbox("START LOGGING?", msg, btns_start, log_confirm_cb);
+    }
 }
 
 void ui_vm_btn_wifi_cb(lv_event_t *e)
